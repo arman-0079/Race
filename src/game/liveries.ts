@@ -334,17 +334,17 @@ export function getFinishMaterialProps(finish: PaintFinish): {
 } {
   switch (finish) {
     case 'gloss':
-      return { metalness: 0.42, roughness: 0.22, clearcoat: 1.0, clearcoatRoughness: 0.05 };
+      return { metalness: 0.36, roughness: 0.18, clearcoat: 1.0, clearcoatRoughness: 0.035 };
     case 'metallic':
-      return { metalness: 0.78, roughness: 0.24, clearcoat: 1.0, clearcoatRoughness: 0.07 };
+      return { metalness: 0.76, roughness: 0.2, clearcoat: 1.0, clearcoatRoughness: 0.045 };
     case 'matte':
       return { metalness: 0.12, roughness: 0.74, clearcoat: 0.08, clearcoatRoughness: 0.6 };
     case 'carbon':
-      return { metalness: 0.32, roughness: 0.34, clearcoat: 0.92, clearcoatRoughness: 0.1 };
+      return { metalness: 0.32, roughness: 0.32, clearcoat: 0.96, clearcoatRoughness: 0.08 };
     case 'forged':
-      return { metalness: 0.46, roughness: 0.3, clearcoat: 0.95, clearcoatRoughness: 0.08 };
+      return { metalness: 0.46, roughness: 0.28, clearcoat: 0.98, clearcoatRoughness: 0.06 };
     case 'satin':
-      return { metalness: 0.56, roughness: 0.44, clearcoat: 0.35, clearcoatRoughness: 0.32 };
+      return { metalness: 0.56, roughness: 0.42, clearcoat: 0.35, clearcoatRoughness: 0.3 };
   }
 }
 

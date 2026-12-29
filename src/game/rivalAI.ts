@@ -268,6 +268,7 @@ export class RivalAI {
     this.rig.updateVolumetrics(elapsedTime, this.braking, nightFactor, false);
 
     const distToPlayer = this.position.distanceTo(playerPos);
+    this.rig.setLodDistance(distToPlayer);
     const tandemActive = playerIsDrifting && distToPlayer < 16.5;
 
     return {
