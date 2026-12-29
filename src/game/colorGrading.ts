@@ -1,0 +1,165 @@
+import * as THREE from 'three';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import type { TimeOfDay } from './types';
+
+export interface ColorGradePreset {
+  lift: [number, number, number];  // shadow tint offset
+  gamma: [number, number, number]; // midtone power balance
+  gain: [number, number, number];  // highlight multiplier
+  contrast: number;
+  saturation: number;
+  vibrance: number;
+  vignette: number;
+  grain: number;
+  chromatic: number;
+}
+
+export const COLOR_GRADE_PRESETS: Record<TimeOfDay, ColorGradePreset> = {
+  // Cinematic Tokyo twilight: cool teal-indigo shadows, warm golden-amber highlights
+  dusk: {
+    lift: [-0.012, 0.002, 0.018],
+    gamma: [1.02, 1.0, 0.98],
+    gain: [1.06, 1.01, 0.95],
+    contrast: 1.09,
+    saturation: 1.12,
+    vibrance: 0.2,
+    vignette: 0.34,
+    grain: 0.018,
+    chromatic: 0.0012,
+  },
+  // High-contrast Initial D / Wangan night drift: deep slate-blue shadows, vivid sodium & crimson pops
+  midnight: {
+    lift: [-0.008, 0.004, 0.024],
+    gamma: [0.99, 1.01, 1.04],
+    gain: [1.05, 1.0, 1.08],
+    contrast: 1.14,
+    saturation: 1.18,
+    vibrance: 0.24,
+    vignette: 0.42,
+    grain: 0.024,
+    chromatic: 0.0016,
+  },
+  // Crisp Fuji sunrise: airy cool slate shadows, sunlit honey-peach highlights
+  dawn: {
+    lift: [-0.006, 0.0, 0.012],
+    gamma: [1.02, 1.01, 0.99],
+    gain: [1.05, 1.02, 0.96],
+    contrast: 1.06,
+    saturation: 1.08,
+    vibrance: 0.16,
+    vignette: 0.26,
+    grain: 0.012,
+    chromatic: 0.0008,
+  },
+};
+
+const ColorGradingShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uTime: { value: 0 },
+    uLift: { value: new THREE.Vector3(-0.012, 0.002, 0.018) },
+    uGamma: { value: new THREE.Vector3(1.02, 1.0, 0.98) },
+    uGain: { value: new THREE.Vector3(1.06, 1.01, 0.95) },
+    uContrast: { value: 1.09 },
+    uSaturation: { value: 1.12 },
+    uVibrance: { value: 0.2 },
+    uVignette: { value: 0.34 },
+    uGrain: { value: 0.018 },
+    uChromatic: { value: 0.0012 },
+    uNitroSurge: { value: 0 },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float uTime;
+    uniform vec3 uLift;
+    uniform vec3 uGamma;
+    uniform vec3 uGain;
+    uniform float uContrast;
+    uniform float uSaturation;
+    uniform float uVibrance;
+    uniform float uVignette;
+    uniform float uGrain;
+    uniform float uChromatic;
+    uniform float uNitroSurge;
+    varying vec2 vUv;
+
+    float cgHash(vec2 p) {
+      return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+    }
+
+    void main() {
+      vec2 centered = vUv - 0.5;
+      float rDist = length(centered);
+
+      // Subtle radial chromatic edge fringe (intensifies slightly during Nitro)
+      float ca = (uChromatic + uNitroSurge * 0.0028) * rDist * rDist * 3.2;
+      float r = texture2D(tDiffuse, vUv - centered * ca).r;
+      float g = texture2D(tDiffuse, vUv).g;
+      float b = texture2D(tDiffuse, vUv + centered * ca).b;
+      vec3 col = max(vec3(0.0), vec3(r, g, b));
+
+      // Linear 3-way ASC-CDL-inspired Lift / Gamma / Gain
+      vec3 lumaW = vec3(0.2126, 0.7152, 0.0722);
+      float luma = dot(col, lumaW);
+      float shadowW = pow(max(0.0, 1.0 - luma), 1.6);
+      float highW = smoothstep(0.25, 1.15, luma);
+
+      col += uLift * shadowW;
+      col = max(vec3(0.0), col);
+      col = mix(col, pow(col, 1.0 / max(vec3(0.25), uGamma)), smoothstep(0.0, 0.9, luma));
+      col *= mix(vec3(1.0), uGain, highW);
+
+      // Filmic S-curve contrast around mid-gray pivot (preserves HDR highlights for OutputPass ACES)
+      float pivot = 0.18;
+      col = max(vec3(0.0), pivot * pow(max(col / pivot, vec3(0.0001)), vec3(uContrast + uNitroSurge * 0.08)));
+
+      // Vibrance (boosts muted hues like dusk mountain foliage more than already-vivid brake lights)
+      float l2 = dot(col, lumaW);
+      float maxC = max(col.r, max(col.g, col.b));
+      float minC = min(col.r, min(col.g, col.b));
+      float satCur = maxC - minC;
+      float vibAmt = uVibrance * (1.0 - smoothstep(0.0, 0.8, satCur));
+      col = mix(vec3(l2), col, uSaturation + vibAmt);
+
+      // Cool-blue crisp speed tint on edges during Nitro boost
+      col = mix(col, col * vec3(0.92, 1.0, 1.14), uNitroSurge * smoothstep(0.2, 0.72, rDist) * 0.65);
+
+      // Optical lens vignette
+      float vig = smoothstep(0.86, 0.24, rDist);
+      col *= mix(1.0 - uVignette - uNitroSurge * 0.12, 1.0, vig);
+
+      // Subtle animated fine film grain in shadows/midtones
+      float grain = (cgHash(vUv * vec2(1280.0, 720.0) + fract(uTime * 17.3)) - 0.5) * uGrain;
+      col += grain * (0.45 + 0.55 * (1.0 - smoothstep(0.0, 0.85, l2)));
+
+      gl_FragColor = vec4(max(vec3(0.0), col), 1.0);
+    }
+  `,
+};
+
+export function createColorGradingPass(initialTimeOfDay: TimeOfDay): ShaderPass {
+  const pass = new ShaderPass(ColorGradingShader);
+  applyColorGradePreset(pass, initialTimeOfDay);
+  return pass;
+}
+
+export function applyColorGradePreset(pass: ShaderPass, tod: TimeOfDay) {
+  const p = COLOR_GRADE_PRESETS[tod];
+  const u = pass.uniforms;
+  u.uLift.value.set(p.lift[0], p.lift[1], p.lift[2]);
+  u.uGamma.value.set(p.gamma[0], p.gamma[1], p.gamma[2]);
+  u.uGain.value.set(p.gain[0], p.gain[1], p.gain[2]);
+  u.uContrast.value = p.contrast;
+  u.uSaturation.value = p.saturation;
+  u.uVibrance.value = p.vibrance;
+  u.uVignette.value = p.vignette;
+  u.uGrain.value = p.grain;
+  u.uChromatic.value = p.chromatic;
+}

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { ProceduralTexturePack } from './textures';
 import { createBodyFinishPBRMaps, createBodyLiveryTexture, getFinishMaterialProps } from './liveries';
 import { CAR_SPECS, type CarId, type CarSpec, type TuningConfig, type WheelStyle } from './types';
+import { createCarVolumetricLights } from './volumetrics';
 
 export interface CarRig {
   root: THREE.Group;        // World-space positioned, heading yaw
@@ -34,6 +35,7 @@ export interface CarRig {
   spec: CarSpec;
   applyTuning: (tuning: TuningConfig, maxAnisotropy: number) => void;
   setLights: (braking: boolean, reversing: boolean, nightMode: number) => void;
+  updateVolumetrics: (elapsedTime: number, braking: boolean, nightFactor: number, isNitro: boolean) => void;
   setExhaustFlames: (intensity: number, isNitro: boolean) => void;
   updateWheels: (steerAngle: number, spinDelta: number, camberDeg: number, rideHeight: number) => void;
   dispose: () => void;
@@ -233,6 +235,7 @@ export function createCarModel(
     opacity: 0,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
+    toneMapped: false,
   });
 
   disposables.push(
@@ -483,6 +486,11 @@ export function createCarModel(
   targetR.position.set(0.75, -0.3, -24);
   bodyGroup.add(headlightSpotR, targetR);
   headlightSpotR.target = targetR;
+
+  // Volumetric LED headlight beams & rear brake haze cones
+  const carVolumetrics = createCarVolumetricLights(halfL, spec.width, hlY, tlY);
+  bodyGroup.add(carVolumetrics.group);
+  disposables.push(carVolumetrics);
 
   // --- SWAPPABLE VISUAL PARTS ---
 
@@ -825,6 +833,9 @@ export function createCarModel(
         headlightSpotR.intensity = 10 + nightMode * 36;
       }
       underglowMat.opacity = 0.25 + nightMode * 0.42;
+    },
+    updateVolumetrics: (elapsedTime, braking, nightFactor, isNitro) => {
+      carVolumetrics.update(elapsedTime, braking, nightFactor, isNitro);
     },
     setExhaustFlames: (intensity, isNitro) => {
       flameMat.opacity = intensity;

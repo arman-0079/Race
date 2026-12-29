@@ -8,6 +8,10 @@ import {
   buildInstancedValleyVillage,
   buildInstancedMountainForest,
 } from './instancing';
+import {
+  createStreetlampVolumetricCones,
+  createTunnelVolumetricCurtains,
+} from './volumetrics';
 
 export interface TrackSample {
   position: THREE.Vector3;
@@ -38,6 +42,7 @@ export interface TougeTrack {
   streetLampLights: THREE.PointLight[];
   clippingZones: ClippingZone[];
   sakuraBounds: { cx: number; cz: number; radius: number };
+  updateVolumetrics: (elapsedTime: number, nightFactor: number) => void;
   queryClosest: (x: number, z: number, hintIndex?: number) => {
     index: number;
     sample: TrackSample;
@@ -343,7 +348,7 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
     map: textures.chevronSign,
     emissive: 0xff9a00,
     emissiveMap: textures.chevronSign,
-    emissiveIntensity: 0.75,
+    emissiveIntensity: 1.65,
     roughness: 0.35,
   });
   const chevronMats: THREE.Matrix4[] = [];
@@ -424,20 +429,7 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   terrainMesh.receiveShadow = true;
   group.add(terrainMesh);
 
-  // Tranquil mountain lake surface
-  const lakeGeo = new THREE.CircleGeometry(95, 36);
-  lakeGeo.rotateX(-Math.PI / 2);
-  const lakeMat = new THREE.MeshPhysicalMaterial({
-    color: 0x162d42,
-    metalness: 0.2,
-    roughness: 0.08,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.05,
-    envMapIntensity: 1.4,
-  });
-  const lakeMesh = new THREE.Mesh(lakeGeo, lakeMat);
-  lakeMesh.position.set(85, -5, -45);
-  group.add(lakeMesh);
+  // Tranquil mountain lake planar reflector is mounted by GameEngine at (85, -5, -45), r=95
 
   // --- 3. ICONIC SNOW-CAPPED MOUNT FUJI (procedural volcanic gully erosion) ---
   const fujiGroup = new THREE.Group();
@@ -569,12 +561,15 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   startStrip.position.y += 0.03;
   group.add(startStrip);
 
-  // --- 5. WANGAN EXPRESS TUNNEL ARCH RIBS & LIGHTING (InstancedMesh) ---
+  // --- 5. WANGAN EXPRESS TUNNEL ARCH RIBS & LIGHTING (InstancedMesh + Volumetric Curtains) ---
   const tunnelStart = Math.floor(0.74 * sampleCount);
   const tunnelEnd = Math.floor(0.88 * sampleCount);
-  group.add(buildInstancedTunnel({ samples, tunnelStart, tunnelEnd, halfW, textures }));
+  const tunnelBundle = buildInstancedTunnel({ samples, tunnelStart, tunnelEnd, halfW, textures });
+  group.add(tunnelBundle.group);
+  const tunnelVolumetrics = createTunnelVolumetricCurtains(tunnelBundle.stripPositions);
+  group.add(tunnelVolumetrics.mesh);
 
-  // --- 6. HIGHWAY SODIUM STREETLAMPS (InstancedMesh + selective real PointLights) ---
+  // --- 6. HIGHWAY SODIUM STREETLAMPS (InstancedMesh + PointLights + Volumetric Cones) ---
   const lampBundle = buildInstancedStreetlamps({
     samples,
     sampleCount,
@@ -585,6 +580,8 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   });
   group.add(lampBundle.group);
   const streetLampLights = lampBundle.lights;
+  const lampVolumetrics = createStreetlampVolumetricCones(lampBundle.bulbPositions);
+  group.add(lampVolumetrics.mesh);
 
   // --- 7. INSTANCED JAPANESE FOLIAGE: SAKURA CHERRY BLOSSOMS, CEDARS, BAMBOO, ROCKS ---
   const sakuraTrunkGeo = new THREE.CylinderGeometry(0.28, 0.52, 5.2, 7);
@@ -818,6 +815,12 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
     streetLampLights,
     clippingZones,
     sakuraBounds: { cx: mapCx, cz: mapCz, radius: 180 },
+    updateVolumetrics: (elapsedTime: number, nightFactor: number) => {
+      lampVolumetrics.setTime(elapsedTime);
+      lampVolumetrics.setIntensity(0.06 + nightFactor * 0.28);
+      tunnelVolumetrics.setTime(elapsedTime);
+      tunnelVolumetrics.setIntensity(0.14 + nightFactor * 0.14);
+    },
     queryClosest,
     dispose: () => {
       const disposedGeos = new Set<THREE.BufferGeometry>();

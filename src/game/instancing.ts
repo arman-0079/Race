@@ -45,7 +45,10 @@ export interface TunnelInstancingParams {
   textures: ProceduralTexturePack;
 }
 
-export function buildInstancedTunnel(params: TunnelInstancingParams): THREE.Group {
+export function buildInstancedTunnel(params: TunnelInstancingParams): {
+  group: THREE.Group;
+  stripPositions: THREE.Vector3[];
+} {
   const { samples, tunnelStart, tunnelEnd, halfW, textures } = params;
   const group = new THREE.Group();
   const dummy = new THREE.Object3D();
@@ -53,6 +56,7 @@ export function buildInstancedTunnel(params: TunnelInstancingParams): THREE.Grou
   const archMatrices: THREE.Matrix4[] = [];
   const lightMatrices: THREE.Matrix4[] = [];
   const wallLightMatrices: THREE.Matrix4[] = [];
+  const stripPositions: THREE.Vector3[] = [];
 
   for (let i = tunnelStart; i <= tunnelEnd; i += 2) {
     const sp = samples[i];
@@ -71,6 +75,7 @@ export function buildInstancedTunnel(params: TunnelInstancingParams): THREE.Grou
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       lightMatrices.push(dummy.matrix.clone());
+      stripPositions.push(dummy.position.clone());
     }
 
     // Side emergency amber reflector strips along tunnel walls
@@ -112,12 +117,12 @@ export function buildInstancedTunnel(params: TunnelInstancingParams): THREE.Grou
   const wallStripMat = new THREE.MeshStandardMaterial({
     color: 0xffcc88,
     emissive: 0xff8822,
-    emissiveIntensity: 2.2,
+    emissiveIntensity: 2.9,
   });
   const wallStripInst = createInstancedMesh(wallStripGeo, wallStripMat, wallLightMatrices);
   if (wallStripInst) group.add(wallStripInst);
 
-  return group;
+  return { group, stripPositions };
 }
 
 export interface StreetlampInstancingParams {
@@ -132,10 +137,12 @@ export interface StreetlampInstancingParams {
 export function buildInstancedStreetlamps(params: StreetlampInstancingParams): {
   group: THREE.Group;
   lights: THREE.PointLight[];
+  bulbPositions: THREE.Vector3[];
 } {
   const { samples, sampleCount, tunnelStart, tunnelEnd, railOffset, isSoftwareGl } = params;
   const group = new THREE.Group();
   const lights: THREE.PointLight[] = [];
+  const bulbPositions: THREE.Vector3[] = [];
   const dummy = new THREE.Object3D();
 
   const poleMatrices: THREE.Matrix4[] = [];
@@ -177,6 +184,7 @@ export function buildInstancedStreetlamps(params: StreetlampInstancingParams): {
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     bulbMatrices.push(dummy.matrix.clone());
+    bulbPositions.push(bulbPos.clone());
 
     if (!isSoftwareGl && lampCount % 3 === 0 && lights.length < 14) {
       const pt = new THREE.PointLight(0xffb454, 42, 34, 1.8);
@@ -213,7 +221,7 @@ export function buildInstancedStreetlamps(params: StreetlampInstancingParams): {
   if (armInst) group.add(armInst);
   if (bulbInst) group.add(bulbInst);
 
-  return { group, lights };
+  return { group, lights, bulbPositions };
 }
 
 export interface RoadsidePropsParams {
@@ -274,7 +282,7 @@ export function buildInstancedRoadsideProps(params: RoadsidePropsParams): THREE.
   const bollardCapMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     emissive: 0xff8833,
-    emissiveIntensity: 0.65,
+    emissiveIntensity: 1.25,
     roughness: 0.25,
     metalness: 0.2,
   });
