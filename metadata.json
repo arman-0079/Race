@@ -1,0 +1,6 @@
+{
+  "name": "TOUGE — Japan Drift Circuit",
+  "description": "3D Japanese mountain pass arcade drift racing game with realistic PBR textures, composite JDM cars, smooth drift physics, live tuning garage, and procedural engine audio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
