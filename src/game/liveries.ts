@@ -316,3 +316,181 @@ export function getFinishMaterialProps(finish: PaintFinish): {
       return { metalness: 0.56, roughness: 0.44, clearcoat: 0.35, clearcoatRoughness: 0.32 };
   }
 }
+
+/**
+ * Generates finish-specific linear PBR normal & roughness maps for car bodywork
+ * so forged carbon, twill weave, metallic flake, matte, satin, and gloss react
+ * realistically to sunlight, tunnel strips, and sodium streetlamps while drifting.
+ */
+export function createBodyFinishPBRMaps(
+  finish: PaintFinish,
+  maxAnisotropy: number
+): { normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
+  const s = 128;
+  const hBuf = new Float32Array(s * s);
+  const rBuf = new Float32Array(s * s);
+  const aniso = Math.max(1, Math.min(16, maxAnisotropy));
+
+  let seed = finish === 'forged' ? 4242 : finish === 'metallic' ? 1337 : 9091;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  if (finish === 'forged') {
+    const hCanvas = document.createElement('canvas');
+    hCanvas.width = s;
+    hCanvas.height = s;
+    const hCtx = hCanvas.getContext('2d')!;
+    const rCanvas = document.createElement('canvas');
+    rCanvas.width = s;
+    rCanvas.height = s;
+    const rCtx = rCanvas.getContext('2d')!;
+
+    hCtx.fillStyle = '#383838';
+    hCtx.fillRect(0, 0, s, s);
+    rCtx.fillStyle = '#5a5a5a';
+    rCtx.fillRect(0, 0, s, s);
+
+    for (let i = 0; i < 240; i++) {
+      const cx = rand() * s;
+      const cy = rand() * s;
+      const ang = rand() * Math.PI * 2;
+      const sw = 8 + rand() * 16;
+      const sh = 4 + rand() * 10;
+      const hv = 40 + Math.floor(rand() * 200);
+      const rv = 40 + Math.floor(rand() * 115);
+
+      const drawPoly = (ctx: CanvasRenderingContext2D, fill: string) => {
+        ctx.save();
+        ctx.translate(cx, cy);
+        ctx.rotate(ang);
+        ctx.fillStyle = fill;
+        ctx.beginPath();
+        ctx.moveTo(-sw * 0.5, -sh * 0.4);
+        ctx.lineTo(sw * 0.45, -sh * 0.5);
+        ctx.lineTo(sw * 0.5, sh * 0.35);
+        ctx.lineTo(-sw * 0.42, sh * 0.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      };
+      drawPoly(hCtx, `rgb(${hv},${hv},${hv})`);
+      drawPoly(rCtx, `rgb(${rv},${rv},${rv})`);
+    }
+    const hd = hCtx.getImageData(0, 0, s, s).data;
+    const rd = rCtx.getImageData(0, 0, s, s).data;
+    for (let i = 0; i < s * s; i++) {
+      hBuf[i] = hd[i * 4] / 255;
+      rBuf[i] = Math.max(0.14, Math.min(0.68, rd[i * 4] / 255));
+    }
+  } else if (finish === 'carbon') {
+    const cell = 8;
+    for (let y = 0; y < s; y++) {
+      for (let x = 0; x < s; x++) {
+        const diag = (Math.floor(x / cell) + Math.floor(y / cell)) % 2 === 0;
+        const u = (x % cell) / cell;
+        const v = (y % cell) / cell;
+        const arc = diag
+          ? Math.sin(u * Math.PI) * (0.65 + 0.35 * Math.sin(v * Math.PI))
+          : Math.sin(v * Math.PI) * (0.5 + 0.25 * Math.sin(u * Math.PI));
+        const idx = y * s + x;
+        hBuf[idx] = diag ? 0.35 + arc * 0.65 : 0.15 + arc * 0.45;
+        rBuf[idx] = diag ? 0.2 + (1 - arc) * 0.24 : 0.32 + (1 - arc) * 0.2;
+      }
+    }
+  } else if (finish === 'metallic') {
+    for (let y = 0; y < s; y++) {
+      for (let x = 0; x < s; x++) {
+        const idx = y * s + x;
+        const peel = tileableFbm2D(x / s, y / s, 10, 2, 311);
+        const flake = rand() > 0.86 ? (rand() - 0.5) * 0.55 : 0;
+        hBuf[idx] = Math.max(0, Math.min(1, 0.5 + (peel - 0.5) * 0.16 + flake));
+        rBuf[idx] = Math.max(0.12, Math.min(0.42, 0.22 - Math.abs(flake) * 0.16 + (peel - 0.5) * 0.08));
+      }
+    }
+  } else if (finish === 'satin') {
+    for (let y = 0; y < s; y++) {
+      const brush = (rand() - 0.5) * 0.35;
+      for (let x = 0; x < s; x++) {
+        const idx = y * s + x;
+        const n = tileableFbm2D(x / s, y / s, 6, 2, 439);
+        hBuf[idx] = Math.max(0, Math.min(1, 0.5 + brush * 0.45 + (n - 0.5) * 0.15));
+        rBuf[idx] = Math.max(0.32, Math.min(0.56, 0.44 + brush * 0.12));
+      }
+    }
+  } else if (finish === 'matte') {
+    for (let y = 0; y < s; y++) {
+      for (let x = 0; x < s; x++) {
+        const idx = y * s + x;
+        const grain = (rand() - 0.5) * 0.24;
+        hBuf[idx] = 0.5 + grain;
+        rBuf[idx] = Math.max(0.62, Math.min(0.88, 0.74 + grain * 0.2));
+      }
+    }
+  } else {
+    // Automotive gloss: ultra-subtle micro orange-peel normal variation
+    for (let y = 0; y < s; y++) {
+      for (let x = 0; x < s; x++) {
+        const idx = y * s + x;
+        const peel = tileableFbm2D(x / s, y / s, 8, 2, 277);
+        hBuf[idx] = 0.5 + (peel - 0.5) * 0.08;
+        rBuf[idx] = 0.16 + (peel - 0.5) * 0.04;
+      }
+    }
+  }
+
+  // Sobel height -> tangent-space normal map
+  const nCanvas = document.createElement('canvas');
+  nCanvas.width = s;
+  nCanvas.height = s;
+  const nCtx = nCanvas.getContext('2d')!;
+  const nImg = nCtx.createImageData(s, s);
+  const strength =
+    finish === 'carbon' ? 2.6 : finish === 'forged' ? 1.85 : finish === 'metallic' ? 0.9 : finish === 'satin' ? 0.85 : finish === 'matte' ? 0.6 : 0.3;
+
+  const hAt = (x: number, y: number) => hBuf[(((y % s) + s) % s) * s + (((x % s) + s) % s)];
+  for (let y = 0; y < s; y++) {
+    for (let x = 0; x < s; x++) {
+      const dx = (hAt(x + 1, y - 1) + 2 * hAt(x + 1, y) + hAt(x + 1, y + 1) - (hAt(x - 1, y - 1) + 2 * hAt(x - 1, y) + hAt(x - 1, y + 1))) * strength;
+      const dy = (hAt(x - 1, y + 1) + 2 * hAt(x, y + 1) + hAt(x + 1, y + 1) - (hAt(x - 1, y - 1) + 2 * hAt(x, y - 1) + hAt(x + 1, y - 1))) * strength;
+      const inv = 1 / Math.hypot(-dx, -dy, 1);
+      const i = (y * s + x) * 4;
+      nImg.data[i] = Math.round((-dx * inv * 0.5 + 0.5) * 255);
+      nImg.data[i + 1] = Math.round((-dy * inv * 0.5 + 0.5) * 255);
+      nImg.data[i + 2] = Math.round((inv * 0.5 + 0.5) * 255);
+      nImg.data[i + 3] = 255;
+    }
+  }
+  nCtx.putImageData(nImg, 0, 0);
+
+  const rCanvas = document.createElement('canvas');
+  rCanvas.width = s;
+  rCanvas.height = s;
+  const rCtx = rCanvas.getContext('2d')!;
+  const rImg = rCtx.createImageData(s, s);
+  for (let i = 0; i < s * s; i++) {
+    const v = Math.max(0, Math.min(255, Math.round(rBuf[i] * 255)));
+    const idx = i * 4;
+    rImg.data[idx] = rImg.data[idx + 1] = rImg.data[idx + 2] = v;
+    rImg.data[idx + 3] = 255;
+  }
+  rCtx.putImageData(rImg, 0, 0);
+
+  const rep = finish === 'carbon' ? 4 : finish === 'forged' ? 3 : 2;
+  const makeTex = (canvas: HTMLCanvasElement) => {
+    const t = new THREE.CanvasTexture(canvas);
+    t.colorSpace = THREE.NoColorSpace;
+    t.wrapS = THREE.RepeatWrapping;
+    t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(rep, rep);
+    t.anisotropy = aniso;
+    t.needsUpdate = true;
+    return t;
+  };
+
+  return {
+    normalMap: makeTex(nCanvas),
+    roughnessMap: makeTex(rCanvas),
+  };
+}

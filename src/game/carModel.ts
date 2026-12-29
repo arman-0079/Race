@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { ProceduralTexturePack } from './textures';
-import { createBodyLiveryTexture, getFinishMaterialProps } from './liveries';
+import { createBodyFinishPBRMaps, createBodyLiveryTexture, getFinishMaterialProps } from './liveries';
 import { CAR_SPECS, type CarId, type CarSpec, type TuningConfig, type WheelStyle } from './types';
 
 export interface CarRig {
@@ -119,6 +119,8 @@ export function createCarModel(
 
   const disposables: { dispose: () => void }[] = [];
   let currentLiveryTex: THREE.CanvasTexture | null = null;
+  let currentBodyNormal: THREE.CanvasTexture | null = null;
+  let currentBodyRoughness: THREE.CanvasTexture | null = null;
 
   // Core PBR Materials
   const bodyMaterial = new THREE.MeshPhysicalMaterial({
@@ -131,13 +133,14 @@ export function createCarModel(
   });
   const carbonMat = new THREE.MeshPhysicalMaterial({
     map: textures.carbonMap,
-    bumpMap: textures.carbonBump,
-    bumpScale: 0.008,
+    normalMap: textures.carbonNormal,
+    normalScale: new THREE.Vector2(1.0, 1.0),
+    roughnessMap: textures.carbonRoughness,
     color: 0x3b404c,
-    roughness: 0.34,
-    metalness: 0.25,
-    clearcoat: 0.85,
-    clearcoatRoughness: 0.12,
+    roughness: 1.0,
+    metalness: 0.28,
+    clearcoat: 0.92,
+    clearcoatRoughness: 0.08,
   });
   const trimBlackMat = new THREE.MeshStandardMaterial({
     color: 0x15181e,
@@ -146,13 +149,18 @@ export function createCarModel(
   });
   const chromeMat = new THREE.MeshStandardMaterial({
     color: 0xe6ebf2,
+    normalMap: textures.brushedMetalNormal,
+    normalScale: new THREE.Vector2(0.25, 0.25),
     metalness: 0.96,
     roughness: 0.14,
   });
   const titaniumExhaustMat = new THREE.MeshPhysicalMaterial({
     color: 0xb8c2d0,
+    normalMap: textures.brushedMetalNormal,
+    normalScale: new THREE.Vector2(0.45, 0.45),
     metalness: 0.96,
     roughness: 0.18,
+    anisotropy: 0.65,
     iridescence: 0.9,
     iridescenceIOR: 1.6,
   });
@@ -168,19 +176,28 @@ export function createCarModel(
   });
   const rimMaterial = new THREE.MeshStandardMaterial({
     color: 0x9b7248,
+    normalMap: textures.brushedMetalNormal,
+    normalScale: new THREE.Vector2(0.35, 0.35),
     metalness: 0.85,
     roughness: 0.26,
   });
   const tireMat = new THREE.MeshStandardMaterial({
     map: textures.tireTreadMap,
-    color: 0x22252b,
-    roughness: 0.9,
+    normalMap: textures.tireTreadNormal,
+    normalScale: new THREE.Vector2(1.25, 1.25),
+    roughnessMap: textures.tireTreadRoughness,
+    color: 0x24272d,
+    roughness: 1.0,
     metalness: 0.04,
   });
   const brakeDiscMat = new THREE.MeshStandardMaterial({
     map: textures.brakeDiscMap,
-    metalness: 0.88,
-    roughness: 0.28,
+    normalMap: textures.brakeDiscNormal,
+    normalScale: new THREE.Vector2(1.15, 1.15),
+    roughnessMap: textures.brakeDiscRoughness,
+    metalnessMap: textures.brakeDiscMetalness,
+    metalness: 1.0,
+    roughness: 1.0,
   });
   const caliperMat = new THREE.MeshStandardMaterial({
     color: 0xd92626,
@@ -694,8 +711,10 @@ export function createCarModel(
   }
 
   const applyTuning = (tuning: TuningConfig, maxAniso: number) => {
-    // 1. Regenerate high-res procedural livery & finish texture
+    // 1. Regenerate high-res procedural livery & finish PBR texture set
     if (currentLiveryTex) currentLiveryTex.dispose();
+    if (currentBodyNormal) currentBodyNormal.dispose();
+    if (currentBodyRoughness) currentBodyRoughness.dispose();
     currentLiveryTex = createBodyLiveryTexture(
       tuning.paintColor,
       tuning.accentColor,
@@ -703,10 +722,20 @@ export function createCarModel(
       tuning.livery,
       maxAniso
     );
+    const pbrMaps = createBodyFinishPBRMaps(tuning.paintFinish, maxAniso);
+    currentBodyNormal = pbrMaps.normalMap;
+    currentBodyRoughness = pbrMaps.roughnessMap;
+
     const props = getFinishMaterialProps(tuning.paintFinish);
     bodyMaterial.map = currentLiveryTex;
+    bodyMaterial.normalMap = currentBodyNormal;
+    bodyMaterial.normalScale.set(
+      tuning.paintFinish === 'carbon' || tuning.paintFinish === 'forged' ? 1.0 : 0.45,
+      tuning.paintFinish === 'carbon' || tuning.paintFinish === 'forged' ? 1.0 : 0.45
+    );
+    bodyMaterial.roughnessMap = currentBodyRoughness;
     bodyMaterial.metalness = props.metalness;
-    bodyMaterial.roughness = props.roughness;
+    bodyMaterial.roughness = 1.0;
     bodyMaterial.clearcoat = props.clearcoat;
     bodyMaterial.clearcoatRoughness = props.clearcoatRoughness;
     bodyMaterial.needsUpdate = true;
@@ -821,6 +850,8 @@ export function createCarModel(
     },
     dispose: () => {
       if (currentLiveryTex) currentLiveryTex.dispose();
+      if (currentBodyNormal) currentBodyNormal.dispose();
+      if (currentBodyRoughness) currentBodyRoughness.dispose();
       for (const d of disposables) d.dispose();
       root.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh) {

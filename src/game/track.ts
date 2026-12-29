@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import type { ProceduralTexturePack } from './textures';
 import { fbm2D, ridgedNoise2D } from './noise';
+import {
+  buildInstancedTunnel,
+  buildInstancedStreetlamps,
+  buildInstancedRoadsideProps,
+  buildInstancedValleyVillage,
+  buildInstancedMountainForest,
+} from './instancing';
 
 export interface TrackSample {
   position: THREE.Vector3;
@@ -245,12 +252,14 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
 
   const roadMat = new THREE.MeshStandardMaterial({
     map: textures.asphaltMap,
+    normalMap: textures.asphaltNormal,
+    normalScale: new THREE.Vector2(1.05, 1.05),
     roughnessMap: textures.asphaltRoughness,
-    bumpMap: textures.asphaltBump,
-    bumpScale: 0.04,
-    roughness: 0.78,
+    roughness: 1.0,
+    aoMap: textures.asphaltAO,
+    aoMapIntensity: 0.72,
     metalness: 0.08,
-    envMapIntensity: 0.9,
+    envMapIntensity: 1.05,
     side: THREE.DoubleSide,
   });
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
@@ -264,8 +273,11 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   apronGeo.computeVertexNormals();
   const apronMat = new THREE.MeshStandardMaterial({
     map: textures.concreteMap,
+    normalMap: textures.concreteNormal,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughnessMap: textures.concreteRoughness,
     color: 0x4b525c,
-    roughness: 0.9,
+    roughness: 1.0,
     metalness: 0.05,
     side: THREE.DoubleSide,
   });
@@ -275,8 +287,13 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   // Guardrails
   const railMat = new THREE.MeshStandardMaterial({
     map: textures.guardrailMap,
-    metalness: 0.72,
-    roughness: 0.34,
+    normalMap: textures.guardrailNormal,
+    normalScale: new THREE.Vector2(1.2, 1.2),
+    roughnessMap: textures.guardrailRoughness,
+    roughness: 1.0,
+    metalnessMap: textures.guardrailMetalness,
+    metalness: 1.0,
+    envMapIntensity: 1.15,
     side: THREE.DoubleSide,
   });
   const railLGeo = new THREE.BufferGeometry();
@@ -357,9 +374,8 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   const terrainGeo = new THREE.PlaneGeometry(terrainSize, terrainSize, 96, 96);
   terrainGeo.rotateX(-Math.PI / 2);
   const posAttr = terrainGeo.attributes.position;
-  for (let i = 0; i < posAttr.count; i++) {
-    const vx = posAttr.getX(i);
-    const vz = posAttr.getZ(i);
+  // Shared deterministic terrain height sampler (used by mesh vertices and instanced props)
+  const sampleTerrainHeight = (vx: number, vz: number): number => {
     const cl = queryClosest(vx, vz);
     const dist = Math.sqrt(cl.distSq);
 
@@ -387,14 +403,21 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
       vy = THREE.MathUtils.lerp(-18, vy, Math.max(0, (lakeDist - 35) / 37));
     }
 
-    posAttr.setY(i, vy);
+    return vy;
+  };
+
+  for (let i = 0; i < posAttr.count; i++) {
+    const vx = posAttr.getX(i);
+    const vz = posAttr.getZ(i);
+    posAttr.setY(i, sampleTerrainHeight(vx, vz));
   }
   terrainGeo.computeVertexNormals();
   const terrainMat = new THREE.MeshStandardMaterial({
     map: textures.terrainMap,
-    bumpMap: textures.terrainBump,
-    bumpScale: 0.42,
-    roughness: 0.94,
+    normalMap: textures.terrainNormal,
+    normalScale: new THREE.Vector2(1.25, 1.25),
+    roughnessMap: textures.terrainRoughness,
+    roughness: 1.0,
     metalness: 0.02,
   });
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
@@ -466,8 +489,11 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   // --- 4. VERMILION TORII SHRINE GATES ---
   const toriiMat = new THREE.MeshStandardMaterial({
     map: textures.toriiWoodMap,
+    normalMap: textures.toriiWoodNormal,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughnessMap: textures.toriiWoodRoughness,
     color: 0xc92c1f,
-    roughness: 0.45,
+    roughness: 1.0,
     metalness: 0.08,
   });
   const toriiBlackMat = new THREE.MeshStandardMaterial({
@@ -543,76 +569,33 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   startStrip.position.y += 0.03;
   group.add(startStrip);
 
-  // --- 5. WANGAN EXPRESS TUNNEL ARCH RIBS (0.74 .. 0.88) ---
+  // --- 5. WANGAN EXPRESS TUNNEL ARCH RIBS & LIGHTING (InstancedMesh) ---
   const tunnelStart = Math.floor(0.74 * sampleCount);
   const tunnelEnd = Math.floor(0.88 * sampleCount);
-  const archMat = new THREE.MeshStandardMaterial({
-    map: textures.concreteMap,
-    color: 0x454a54,
-    roughness: 0.85,
-    side: THREE.DoubleSide,
+  group.add(buildInstancedTunnel({ samples, tunnelStart, tunnelEnd, halfW, textures }));
+
+  // --- 6. HIGHWAY SODIUM STREETLAMPS (InstancedMesh + selective real PointLights) ---
+  const lampBundle = buildInstancedStreetlamps({
+    samples,
+    sampleCount,
+    tunnelStart,
+    tunnelEnd,
+    railOffset,
+    isSoftwareGl,
   });
-  const tunnelGlowMat = new THREE.MeshStandardMaterial({
-    color: 0xffd599,
-    emissive: 0xffaa44,
-    emissiveIntensity: 3.4,
-  });
-  for (let i = tunnelStart; i <= tunnelEnd; i += 2) {
-    const sp = samples[i];
-    const arch = new THREE.Mesh(new THREE.TorusGeometry(halfW + 1.1, 1.35, 8, 22, Math.PI), archMat);
-    arch.position.copy(sp.position);
-    arch.rotation.y = Math.atan2(sp.tangent.x, sp.tangent.z);
-    group.add(arch);
-
-    if (i % 4 === 0) {
-      const strip = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.22, 0.45), tunnelGlowMat);
-      strip.position.copy(sp.position);
-      strip.position.y += halfW + 0.1;
-      strip.rotation.y = Math.atan2(sp.tangent.x, sp.tangent.z);
-      group.add(strip);
-    }
-  }
-
-  // --- 6. HIGHWAY SODIUM STREETLAMPS ---
-  const streetLampLights: THREE.PointLight[] = [];
-  const poleMat = new THREE.MeshStandardMaterial({ color: 0x2e343d, metalness: 0.72, roughness: 0.4 });
-  const bulbMat = new THREE.MeshStandardMaterial({ color: 0xffe4b3, emissive: 0xffaa38, emissiveIntensity: 4.0 });
-  const lampInterval = 11;
-  let lampCount = 0;
-
-  for (let i = 0; i < sampleCount; i += lampInterval) {
-    const sp = samples[i];
-    if (i >= tunnelStart && i <= tunnelEnd) continue;
-    const side = lampCount % 2 === 0 ? -1 : 1;
-    const lp = new THREE.Group();
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 8.2, 8), poleMat);
-    pole.position.y = 4.1;
-    const arm = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.16, 0.18), poleMat);
-    arm.position.set(-side * 1.15, 8.1, 0);
-    const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.18, 0.34), bulbMat);
-    bulb.position.set(-side * 2.15, 7.98, 0);
-    lp.add(pole, arm, bulb);
-
-    const basePos = sp.position.clone().addScaledVector(sp.right, side * (railOffset + 1.05));
-    lp.position.copy(basePos);
-    lp.rotation.y = Math.atan2(sp.tangent.x, sp.tangent.z);
-    group.add(lp);
-
-    // Real warm point lights on select lamps for gorgeous pools of light
-    if (!isSoftwareGl && lampCount % 3 === 0 && streetLampLights.length < 14) {
-      const pt = new THREE.PointLight(0xffb454, 42, 34, 1.8);
-      pt.position.copy(basePos).addScaledVector(sp.right, -side * 2.1);
-      pt.position.y += 7.6;
-      group.add(pt);
-      streetLampLights.push(pt);
-    }
-    lampCount++;
-  }
+  group.add(lampBundle.group);
+  const streetLampLights = lampBundle.lights;
 
   // --- 7. INSTANCED JAPANESE FOLIAGE: SAKURA CHERRY BLOSSOMS, CEDARS, BAMBOO, ROCKS ---
   const sakuraTrunkGeo = new THREE.CylinderGeometry(0.28, 0.52, 5.2, 7);
   sakuraTrunkGeo.translate(0, 2.6, 0);
-  const trunkMat = new THREE.MeshStandardMaterial({ map: textures.barkMap, roughness: 0.9 });
+  const trunkMat = new THREE.MeshStandardMaterial({
+    map: textures.barkMap,
+    normalMap: textures.barkNormal,
+    normalScale: new THREE.Vector2(1.3, 1.3),
+    roughnessMap: textures.barkRoughness,
+    roughness: 1.0,
+  });
 
   const sakuraCanopyGeo = new THREE.DodecahedronGeometry(3.8, 1);
   sakuraCanopyGeo.scale(1.25, 0.72, 1.25);
@@ -636,7 +619,14 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
 
   const rockGeo = new THREE.DodecahedronGeometry(2.6, 1);
   rockGeo.scale(1.4, 0.75, 1.15);
-  const rockMat = new THREE.MeshStandardMaterial({ color: 0x454a50, roughness: 0.95 });
+  const rockMat = new THREE.MeshStandardMaterial({
+    map: textures.stoneMap,
+    normalMap: textures.stoneNormal,
+    normalScale: new THREE.Vector2(1.15, 1.15),
+    roughnessMap: textures.stoneRoughness,
+    roughness: 1.0,
+    metalness: 0.04,
+  });
 
   const sakuraMatrices: THREE.Matrix4[] = [];
   const sakuraColors: THREE.Color[] = [];
@@ -800,24 +790,23 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
     });
   }
 
-  // Glowing distant Japanese village lights in the valley basin
-  const villageGeo = new THREE.BufferGeometry();
-  const villagePts: number[] = [];
-  for (let i = 0; i < 120; i++) {
-    villagePts.push(
-      -20 + rand() * 210,
-      -4 + rand() * 10,
-      -135 + rand() * 170
-    );
-  }
-  villageGeo.setAttribute('position', new THREE.Float32BufferAttribute(villagePts, 3));
-  const villageMat = new THREE.PointsMaterial({
-    color: 0xffca7a,
-    size: 2.2,
-    transparent: true,
-    opacity: 0.78,
-  });
-  group.add(new THREE.Points(villageGeo, villageMat));
+  // --- 9. INSTANCED ROADSIDE PROPS: BOLLARDS, STONE TORO LANTERNS, NOBORI FLAGS ---
+  group.add(
+    buildInstancedRoadsideProps({
+      samples,
+      sampleCount,
+      tunnelStart,
+      tunnelEnd,
+      railOffset,
+      clippingZones,
+      textures,
+      queryClosest,
+    })
+  );
+
+  // --- 10. NOISE-CLUSTERED INSTANCED VALLEY VILLAGE & MOUNTAIN CEDAR FOREST ---
+  group.add(buildInstancedValleyVillage({ halfW, queryClosest, terrainHeightAt: sampleTerrainHeight }));
+  group.add(buildInstancedMountainForest({ halfW, queryClosest, terrainHeightAt: sampleTerrainHeight }));
 
   return {
     group,
@@ -831,14 +820,21 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
     sakuraBounds: { cx: mapCx, cz: mapCz, radius: 180 },
     queryClosest,
     dispose: () => {
+      const disposedGeos = new Set<THREE.BufferGeometry>();
+      const disposedMats = new Set<THREE.Material>();
       group.traverse((obj) => {
         const mesh = obj as THREE.Mesh;
         if (mesh.isMesh || (obj as THREE.Points).isPoints) {
-          mesh.geometry?.dispose();
-          if (Array.isArray(mesh.material)) {
-            mesh.material.forEach((m) => m.dispose());
-          } else {
-            mesh.material?.dispose();
+          if (mesh.geometry && !disposedGeos.has(mesh.geometry)) {
+            disposedGeos.add(mesh.geometry);
+            mesh.geometry.dispose();
+          }
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const m of mats) {
+            if (m && !disposedMats.has(m)) {
+              disposedMats.add(m);
+              m.dispose();
+            }
           }
         }
       });

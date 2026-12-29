@@ -12,18 +12,130 @@ function mulberry32(seed: number) {
   };
 }
 
+/**
+ * Converts a scalar heightfield (0..1) into an OpenGL tangent-space RGB normal map.
+ * Uses a 3x3 Sobel filter with optional seamless toroidal wrapping.
+ */
+function heightfieldToNormalCanvas(
+  height: Float32Array,
+  w: number,
+  h: number,
+  strength: number,
+  tileable = true
+): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(w, h);
+  const data = img.data;
+
+  const sample = (x: number, y: number): number => {
+    const sx = tileable ? ((x % w) + w) % w : Math.max(0, Math.min(w - 1, x));
+    const sy = tileable ? ((y % h) + h) % h : Math.max(0, Math.min(h - 1, y));
+    return height[sy * w + sx];
+  };
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const tl = sample(x - 1, y - 1);
+      const t = sample(x, y - 1);
+      const tr = sample(x + 1, y - 1);
+      const l = sample(x - 1, y);
+      const r = sample(x + 1, y);
+      const bl = sample(x - 1, y + 1);
+      const b = sample(x, y + 1);
+      const br = sample(x + 1, y + 1);
+
+      // Sobel gradients
+      const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+      const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+
+      let nx = -dx;
+      let ny = -dy;
+      let nz = 1.0;
+      const invLen = 1.0 / Math.hypot(nx, ny, nz);
+      nx *= invLen;
+      ny *= invLen;
+      nz *= invLen;
+
+      const idx = (y * w + x) * 4;
+      data[idx] = Math.max(0, Math.min(255, Math.round((nx * 0.5 + 0.5) * 255)));
+      data[idx + 1] = Math.max(0, Math.min(255, Math.round((ny * 0.5 + 0.5) * 255)));
+      data[idx + 2] = Math.max(0, Math.min(255, Math.round((nz * 0.5 + 0.5) * 255)));
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+
+function makeGrayscaleCanvas(values: Float32Array, w: number, h: number): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d')!;
+  const img = ctx.createImageData(w, h);
+  const data = img.data;
+  for (let i = 0; i < w * h; i++) {
+    const v = Math.max(0, Math.min(255, Math.round(values[i] * 255)));
+    const idx = i * 4;
+    data[idx] = v;
+    data[idx + 1] = v;
+    data[idx + 2] = v;
+    data[idx + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+
 export interface ProceduralTexturePack {
+  // Asphalt PBR set
   asphaltMap: THREE.CanvasTexture;
+  asphaltNormal: THREE.CanvasTexture;
   asphaltRoughness: THREE.CanvasTexture;
-  asphaltBump: THREE.CanvasTexture;
+  asphaltAO: THREE.CanvasTexture;
+  // Carbon fiber weave PBR set
   carbonMap: THREE.CanvasTexture;
-  carbonBump: THREE.CanvasTexture;
+  carbonNormal: THREE.CanvasTexture;
+  carbonRoughness: THREE.CanvasTexture;
+  // Tire tread PBR set
   tireTreadMap: THREE.CanvasTexture;
+  tireTreadNormal: THREE.CanvasTexture;
+  tireTreadRoughness: THREE.CanvasTexture;
+  // Cross-drilled brake rotor PBR set
   brakeDiscMap: THREE.CanvasTexture;
+  brakeDiscNormal: THREE.CanvasTexture;
+  brakeDiscRoughness: THREE.CanvasTexture;
+  brakeDiscMetalness: THREE.CanvasTexture;
+  // Volcanic mountain terrain PBR set
   terrainMap: THREE.CanvasTexture;
-  terrainBump: THREE.CanvasTexture;
+  terrainNormal: THREE.CanvasTexture;
+  terrainRoughness: THREE.CanvasTexture;
+  // Galvanized W-beam guardrail PBR set
   guardrailMap: THREE.CanvasTexture;
+  guardrailNormal: THREE.CanvasTexture;
+  guardrailRoughness: THREE.CanvasTexture;
+  guardrailMetalness: THREE.CanvasTexture;
+  // Weathered formwork concrete PBR set
   concreteMap: THREE.CanvasTexture;
+  concreteNormal: THREE.CanvasTexture;
+  concreteRoughness: THREE.CanvasTexture;
+  // Weathered Japanese granite stone PBR set (toro lanterns & rocks)
+  stoneMap: THREE.CanvasTexture;
+  stoneNormal: THREE.CanvasTexture;
+  stoneRoughness: THREE.CanvasTexture;
+  // Torii vermilion lacquered wood PBR set
+  toriiWoodMap: THREE.CanvasTexture;
+  toriiWoodNormal: THREE.CanvasTexture;
+  toriiWoodRoughness: THREE.CanvasTexture;
+  // Sugi cedar bark PBR set
+  barkMap: THREE.CanvasTexture;
+  barkNormal: THREE.CanvasTexture;
+  barkRoughness: THREE.CanvasTexture;
+  // Brushed alloy micro-normal (rims / exhaust / intercooler)
+  brushedMetalNormal: THREE.CanvasTexture;
+  // Decals & particle sprites
   smokeSprite: THREE.CanvasTexture;
   sparkSprite: THREE.CanvasTexture;
   sakuraSprite: THREE.CanvasTexture;
@@ -31,357 +143,652 @@ export interface ProceduralTexturePack {
   underglowTexture: THREE.CanvasTexture;
   licensePlate: THREE.CanvasTexture;
   chevronSign: THREE.CanvasTexture;
-  toriiWoodMap: THREE.CanvasTexture;
-  barkMap: THREE.CanvasTexture;
   disposeAll: () => void;
 }
 
 export function createProceduralTextures(maxAnisotropy: number): ProceduralTexturePack {
   const allTextures: THREE.CanvasTexture[] = [];
+  const aniso = Math.max(1, Math.min(16, maxAnisotropy));
 
-  const register = (tex: THREE.CanvasTexture, isColor: boolean, repeatX = 1, repeatY = 1) => {
+  const register = (
+    canvas: HTMLCanvasElement,
+    isColor: boolean,
+    repeatX = 1,
+    repeatY = 1,
+    clamp = false,
+    channel = 0
+  ) => {
+    const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
+    tex.wrapS = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+    tex.wrapT = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
     tex.repeat.set(repeatX, repeatY);
-    tex.anisotropy = Math.min(8, maxAnisotropy);
+    tex.anisotropy = aniso;
+    tex.channel = channel;
     tex.needsUpdate = true;
     allTextures.push(tex);
     return tex;
   };
 
-  // 1. ASPHALT ROAD (1024x1024) — realistic Japanese mountain pass tarmac
+  // --- 1. ASPHALT ROAD PBR (512x512 seamless + puddles + curbs + paint relief) ---
   const aspW = 512;
   const aspH = 512;
   const aspCanvas = document.createElement('canvas');
   aspCanvas.width = aspW;
   aspCanvas.height = aspH;
   const actx = aspCanvas.getContext('2d')!;
-
-  const roughCanvas = document.createElement('canvas');
-  roughCanvas.width = aspW;
-  roughCanvas.height = aspH;
-  const rctx = roughCanvas.getContext('2d')!;
-
-  const bumpCanvas = document.createElement('canvas');
-  bumpCanvas.width = aspW;
-  bumpCanvas.height = aspH;
-  const bctx = bumpCanvas.getContext('2d')!;
+  const aspImg = actx.createImageData(aspW, aspH);
+  const aspData = aspImg.data;
+  const aspHeight = new Float32Array(aspW * aspH);
+  const aspRough = new Float32Array(aspW * aspH);
+  const aspAO = new Float32Array(aspW * aspH);
 
   const rng = mulberry32(4242);
-
-  // Base tarmac generated with seamless multi-octave fBm + domain-warped damp puddles
-  const aspImg = actx.createImageData(aspW, aspH);
-  const rImg = rctx.createImageData(aspW, aspH);
-  const bImg = bctx.createImageData(aspW, aspH);
-  const aspData = aspImg.data;
-  const rData = rImg.data;
-  const bData = bImg.data;
-  const stride = 2; // 2x2 pixel block keeps generation crisp & instant on boot
+  const stride = 2;
 
   for (let y = 0; y < aspH; y += stride) {
     const v = y / aspH;
     for (let x = 0; x < aspW; x += stride) {
       const u = x / aspW;
       const macro = tileableFbm2D(u, v, 4, 3, 17);
-      const grain = tileableFbm2D(u, v, 24, 3, 53);
+      const grain = tileableFbm2D(u, v, 28, 3, 53);
+      const grit = tileableFbm2D(u, v, 64, 2, 131);
       const puddle = domainWarpTileable2D(u, v, 3, 0.22, 91);
-      const wetMask = smoothstep(0.56, 0.72, puddle);
+      const wetMask = smoothstep(0.55, 0.71, puddle);
+      // Hairline tar-sealed cracks
+      const crackNoise = Math.abs(tileableFbm2D(u, v, 6, 3, 229) - 0.5);
+      const crackMask = 1 - smoothstep(0.008, 0.022, crackNoise);
 
-      const microJitter = (rng() - 0.5) * 14;
-      const baseV = 26 + macro * 18 + grain * 18 + microJitter - wetMask * 14;
-      const rr = Math.max(10, Math.min(82, baseV));
-      const gg = Math.max(11, Math.min(85, baseV + 2));
-      const bb = Math.max(14, Math.min(92, baseV + 6));
+      const microJitter = (rng() - 0.5) * 12;
+      const baseV = 28 + macro * 18 + grain * 18 + grit * 9 + microJitter - wetMask * 14 - crackMask * 14;
+      const rr = Math.max(10, Math.min(88, baseV));
+      const gg = Math.max(11, Math.min(90, baseV + 2));
+      const bb = Math.max(14, Math.min(98, baseV + 6));
 
-      // Damp puddles have dramatically lower roughness so they reflect twilight sky & lamps!
-      const roughV = Math.max(24, Math.min(240, (195 - macro * 35 + (grain - 0.5) * 32) * (1 - wetMask * 0.82)));
-      const bumpV = Math.max(15, Math.min(245, 95 + grain * 115 + (macro - 0.5) * 45));
+      // Wet puddles drop roughness drastically for crisp sky & streetlamp reflections
+      const dryRough = 0.84 - macro * 0.12 + (grain - 0.5) * 0.14 - (grit > 0.72 ? 0.16 : 0);
+      const rVal = Math.max(0.08, Math.min(0.96, dryRough * (1 - wetMask * 0.82) + crackMask * 0.12));
+      const hVal = Math.max(0, Math.min(1, 0.42 + grain * 0.32 + grit * 0.22 + (macro - 0.5) * 0.16 - wetMask * 0.12 - crackMask * 0.38));
+      const aoVal = Math.max(0.45, Math.min(1, 0.94 - crackMask * 0.42 - (1 - grain) * 0.14));
 
       for (let dy = 0; dy < stride; dy++) {
         for (let dx = 0; dx < stride; dx++) {
-          const idx = ((y + dy) * aspW + (x + dx)) * 4;
+          const px = x + dx;
+          const py = y + dy;
+          const pIdx = py * aspW + px;
+          const idx = pIdx * 4;
           aspData[idx] = rr;
           aspData[idx + 1] = gg;
           aspData[idx + 2] = bb;
           aspData[idx + 3] = 255;
-
-          rData[idx] = rData[idx + 1] = rData[idx + 2] = roughV;
-          rData[idx + 3] = 255;
-
-          bData[idx] = bData[idx + 1] = bData[idx + 2] = bumpV;
-          bData[idx + 3] = 255;
+          aspHeight[pIdx] = hVal;
+          aspRough[pIdx] = rVal;
+          aspAO[pIdx] = aoVal;
         }
       }
     }
   }
   actx.putImageData(aspImg, 0, 0);
-  rctx.putImageData(rImg, 0, 0);
-  bctx.putImageData(bImg, 0, 0);
 
-  // Polished tire track wear lines along the two lanes
+  // Polished tire-track wear bands (darkened albedo + smoother sheen)
   const drawTrackBand = (cx: number, width: number, alpha: number) => {
     const g = actx.createLinearGradient(cx - width, 0, cx + width, 0);
-    g.addColorStop(0, 'rgba(10,12,16,0)');
-    g.addColorStop(0.5, `rgba(10,12,16,${alpha})`);
-    g.addColorStop(1, 'rgba(10,12,16,0)');
+    g.addColorStop(0, 'rgba(8,10,14,0)');
+    g.addColorStop(0.5, `rgba(8,10,14,${alpha})`);
+    g.addColorStop(1, 'rgba(8,10,14,0)');
     actx.fillStyle = g;
     actx.fillRect(cx - width, 0, width * 2, aspH);
 
-    // Lower roughness in tire grooves (slight damp sheen!)
-    const rg = rctx.createLinearGradient(cx - width, 0, cx + width, 0);
-    rg.addColorStop(0, 'rgba(90,90,90,0)');
-    rg.addColorStop(0.5, 'rgba(55,55,55,0.68)');
-    rg.addColorStop(1, 'rgba(90,90,90,0)');
-    rctx.fillStyle = rg;
-    rctx.fillRect(cx - width, 0, width * 2, aspH);
+    for (let x = Math.max(0, Math.floor(cx - width)); x < Math.min(aspW, Math.ceil(cx + width)); x++) {
+      const f = 1 - Math.abs(x - cx) / width;
+      const smoothFactor = f * f * 0.42;
+      for (let y = 0; y < aspH; y++) {
+        const pIdx = y * aspW + x;
+        aspRough[pIdx] = Math.max(0.1, aspRough[pIdx] * (1 - smoothFactor));
+        aspHeight[pIdx] = Math.max(0, aspHeight[pIdx] - f * 0.04);
+      }
+    }
   };
   drawTrackBand(aspW * 0.25, 42, 0.34);
   drawTrackBand(aspW * 0.37, 36, 0.26);
   drawTrackBand(aspW * 0.63, 36, 0.26);
   drawTrackBand(aspW * 0.75, 42, 0.34);
 
-  // Japanese red-white / weathered asphalt shoulder curbing stripes
+  // Red-white beveled Japanese shoulder curbing
   const stripeW = 24;
   for (let y = 0; y < aspH; y += 64) {
     const isRed = (y / 64) % 2 === 0;
     actx.fillStyle = isRed ? '#b6282e' : '#d8dce2';
     actx.fillRect(0, y, stripeW, 64);
     actx.fillRect(aspW - stripeW, y, stripeW, 64);
+
+    // Beveled seam height + AO + slight sheen on painted curb blocks
+    for (let dy = 0; dy < 64; dy++) {
+      const py = y + dy;
+      const joint = dy < 3 || dy > 61 ? 0.3 : 1;
+      for (let dx = 0; dx < stripeW; dx++) {
+        const bevel = Math.min(1, dx / 4, (stripeW - 1 - dx) / 4);
+        const hBump = 0.24 * bevel * joint;
+        const pL = py * aspW + dx;
+        const pR = py * aspW + (aspW - 1 - dx);
+        aspHeight[pL] = Math.min(1, aspHeight[pL] * 0.5 + 0.35 + hBump);
+        aspHeight[pR] = Math.min(1, aspHeight[pR] * 0.5 + 0.35 + hBump);
+        aspRough[pL] = 0.58;
+        aspRough[pR] = 0.58;
+        aspAO[pL] = joint < 1 ? 0.52 : 0.88;
+        aspAO[pR] = joint < 1 ? 0.52 : 0.88;
+      }
+    }
   }
-  // Subtle wear over curbs
-  actx.fillStyle = 'rgba(20,24,30,0.22)';
+  actx.fillStyle = 'rgba(18,22,28,0.22)';
   actx.fillRect(0, 0, stripeW, aspH);
   actx.fillRect(aspW - stripeW, 0, stripeW, aspH);
 
-  // Crisp white shoulder lines
-  actx.fillStyle = 'rgba(235,238,242,0.88)';
-  actx.fillRect(stripeW + 8, 0, 7, aspH);
-  actx.fillRect(aspW - stripeW - 15, 0, 7, aspH);
+  // Raised reflective white shoulder lines + double yellow center line
+  const raisePaintRect = (x0: number, y0: number, rw: number, rh: number, color: string, rough: number) => {
+    actx.fillStyle = color;
+    actx.fillRect(x0, y0, rw, rh);
+    for (let y = y0; y < Math.min(aspH, y0 + rh); y++) {
+      for (let x = x0; x < Math.min(aspW, x0 + rw); x++) {
+        const pIdx = y * aspW + x;
+        aspHeight[pIdx] = Math.min(1, aspHeight[pIdx] + 0.14);
+        aspRough[pIdx] = rough;
+      }
+    }
+  };
+  raisePaintRect(stripeW + 8, 0, 7, aspH, 'rgba(235,238,242,0.9)', 0.42);
+  raisePaintRect(aspW - stripeW - 15, 0, 7, aspH, 'rgba(235,238,242,0.9)', 0.42);
+  raisePaintRect(aspW / 2 - 9, 0, 6, aspH, 'rgba(240,178,34,0.94)', 0.4);
+  raisePaintRect(aspW / 2 + 3, 0, 6, aspH, 'rgba(240,178,34,0.94)', 0.4);
 
-  // Double yellow Japanese mountain pass center line (slightly weathered)
-  actx.fillStyle = 'rgba(240,178,34,0.92)';
-  actx.fillRect(aspW / 2 - 9, 0, 6, aspH);
-  actx.fillRect(aspW / 2 + 3, 0, 6, aspH);
-
-  // Subtle dashed lane rumble ticks along edges
-  actx.fillStyle = 'rgba(255,255,255,0.16)';
+  // Subtle dashed rumble ticks along shoulders
   for (let y = 0; y < aspH; y += 32) {
-    actx.fillRect(stripeW + 20, y, 4, 14);
-    actx.fillRect(aspW - stripeW - 24, y, 4, 14);
+    raisePaintRect(stripeW + 20, y, 4, 14, 'rgba(255,255,255,0.2)', 0.5);
+    raisePaintRect(aspW - stripeW - 24, y, 4, 14, 'rgba(255,255,255,0.2)', 0.5);
   }
 
-  const asphaltMap = register(new THREE.CanvasTexture(aspCanvas), true, 1, 1);
-  const asphaltRoughness = register(new THREE.CanvasTexture(roughCanvas), false, 1, 1);
-  const asphaltBump = register(new THREE.CanvasTexture(bumpCanvas), false, 1, 1);
+  const asphaltMap = register(aspCanvas, true);
+  const asphaltNormal = register(heightfieldToNormalCanvas(aspHeight, aspW, aspH, 2.4, true), false);
+  const asphaltRoughness = register(makeGrayscaleCanvas(aspRough, aspW, aspH), false);
+  const asphaltAO = register(makeGrayscaleCanvas(aspAO, aspW, aspH), false, 1, 1, false, 0);
 
-  // 2. CARBON FIBER WEAVE (256x256)
+  // --- 2. 2x2 TWILL CARBON FIBER WEAVE PBR (128x128) ---
+  const cfS = 128;
   const cfCanvas = document.createElement('canvas');
-  cfCanvas.width = 128;
-  cfCanvas.height = 128;
+  cfCanvas.width = cfS;
+  cfCanvas.height = cfS;
   const cfCtx = cfCanvas.getContext('2d')!;
-  const cfBumpCanvas = document.createElement('canvas');
-  cfBumpCanvas.width = 128;
-  cfBumpCanvas.height = 128;
-  const cfbCtx = cfBumpCanvas.getContext('2d')!;
-
-  cfCtx.fillStyle = '#121418';
-  cfCtx.fillRect(0, 0, 128, 128);
-  cfbCtx.fillStyle = '#404040';
-  cfbCtx.fillRect(0, 0, 128, 128);
+  const cfHeight = new Float32Array(cfS * cfS);
+  const cfRough = new Float32Array(cfS * cfS);
 
   const cell = 8;
-  for (let y = 0; y < 128; y += cell) {
-    for (let x = 0; x < 128; x += cell) {
-      const diag = ((x / cell) + (y / cell)) % 2 === 0;
+  for (let y = 0; y < cfS; y += cell) {
+    for (let x = 0; x < cfS; x += cell) {
+      const diag = (x / cell + y / cell) % 2 === 0;
       const grad = diag
         ? cfCtx.createLinearGradient(x, y, x + cell, y + cell)
         : cfCtx.createLinearGradient(x + cell, y, x, y + cell);
-      grad.addColorStop(0, diag ? '#2b303a' : '#16191f');
-      grad.addColorStop(0.5, diag ? '#3c4352' : '#232833');
-      grad.addColorStop(1, '#101216');
+      grad.addColorStop(0, diag ? '#2c313b' : '#14171d');
+      grad.addColorStop(0.5, diag ? '#485060' : '#262c38');
+      grad.addColorStop(1, '#0e1015');
       cfCtx.fillStyle = grad;
       cfCtx.fillRect(x, y, cell, cell);
 
-      cfbCtx.fillStyle = diag ? '#d8d8d8' : '#707070';
-      cfbCtx.fillRect(x + 1, y + 1, cell - 2, cell - 2);
+      for (let dy = 0; dy < cell; dy++) {
+        for (let dx = 0; dx < cell; dx++) {
+          const u = dx / cell;
+          const v = dy / cell;
+          const arc = diag ? Math.sin(u * Math.PI) * (0.65 + 0.35 * Math.sin(v * Math.PI)) : Math.sin(v * Math.PI) * (0.5 + 0.25 * Math.sin(u * Math.PI));
+          const pIdx = (y + dy) * cfS + (x + dx);
+          cfHeight[pIdx] = diag ? 0.35 + arc * 0.65 : 0.15 + arc * 0.45;
+          // Fiber tops catch sharper sheen than dark epoxy resin valleys
+          cfRough[pIdx] = diag ? 0.24 + (1 - arc) * 0.22 : 0.34 + (1 - arc) * 0.2;
+        }
+      }
     }
   }
-  const carbonMap = register(new THREE.CanvasTexture(cfCanvas), true, 4, 4);
-  const carbonBump = register(new THREE.CanvasTexture(cfBumpCanvas), false, 4, 4);
+  const carbonMap = register(cfCanvas, true, 4, 4);
+  const carbonNormal = register(heightfieldToNormalCanvas(cfHeight, cfS, cfS, 2.8, true), false, 4, 4);
+  const carbonRoughness = register(makeGrayscaleCanvas(cfRough, cfS, cfS), false, 4, 4);
 
-  // 3. TIRE TREAD (256x256)
+  // --- 3. TIRE TREAD PBR (256x256) ---
+  const trS = 256;
   const trCanvas = document.createElement('canvas');
-  trCanvas.width = 256;
-  trCanvas.height = 256;
+  trCanvas.width = trS;
+  trCanvas.height = trS;
   const trCtx = trCanvas.getContext('2d')!;
-  trCtx.fillStyle = '#1b1d22';
-  trCtx.fillRect(0, 0, 256, 256);
-  trCtx.fillStyle = '#0d0e11';
-  // Circumferential grooves
+  const trHeightCanvas = document.createElement('canvas');
+  trHeightCanvas.width = trS;
+  trHeightCanvas.height = trS;
+  const trhCtx = trHeightCanvas.getContext('2d')!;
+
+  trCtx.fillStyle = '#1d1f24';
+  trCtx.fillRect(0, 0, trS, trS);
+  trhCtx.fillStyle = '#d4d4d4';
+  trhCtx.fillRect(0, 0, trS, trS);
+
+  trCtx.fillStyle = '#0c0d10';
+  trhCtx.fillStyle = '#1c1c1c';
   for (const gx of [46, 98, 158, 210]) {
-    trCtx.fillRect(gx, 0, 8, 256);
+    trCtx.fillRect(gx, 0, 9, trS);
+    trhCtx.fillRect(gx, 0, 9, trS);
   }
-  // Angled siping blocks
-  trCtx.strokeStyle = '#0b0c0f';
-  trCtx.lineWidth = 4;
+  trCtx.strokeStyle = '#0a0b0e';
+  trCtx.lineWidth = 4.5;
+  trhCtx.strokeStyle = '#202020';
+  trhCtx.lineWidth = 5;
   for (let y = -32; y < 288; y += 22) {
     trCtx.beginPath();
     trCtx.moveTo(0, y);
     trCtx.lineTo(128, y + 18);
     trCtx.lineTo(256, y);
     trCtx.stroke();
-  }
-  const tireTreadMap = register(new THREE.CanvasTexture(trCanvas), true, 1, 3);
 
-  // 4. BRAKE DISC (cross-drilled metallic rotor)
+    trhCtx.beginPath();
+    trhCtx.moveTo(0, y);
+    trhCtx.lineTo(128, y + 18);
+    trhCtx.lineTo(256, y);
+    trhCtx.stroke();
+  }
+  const trhImg = trhCtx.getImageData(0, 0, trS, trS).data;
+  const trHeight = new Float32Array(trS * trS);
+  const trRough = new Float32Array(trS * trS);
+  for (let y = 0; y < trS; y++) {
+    for (let x = 0; x < trS; x++) {
+      const i = y * trS + x;
+      const hVal = trhImg[i * 4] / 255;
+      const rubberGrain = tileableFbm2D(x / trS, y / trS, 24, 2, 193);
+      trHeight[i] = Math.max(0, Math.min(1, hVal * 0.85 + rubberGrain * 0.15));
+      // Raised tread blocks slightly scuffed; deep channels stay super matte
+      trRough[i] = hVal > 0.5 ? 0.78 + rubberGrain * 0.14 : 0.96;
+    }
+  }
+  const tireTreadMap = register(trCanvas, true, 1, 3);
+  const tireTreadNormal = register(heightfieldToNormalCanvas(trHeight, trS, trS, 3.2, true), false, 1, 3);
+  const tireTreadRoughness = register(makeGrayscaleCanvas(trRough, trS, trS), false, 1, 3);
+
+  // --- 4. BRAKE DISC PBR (cross-drilled brushed steel rotor) ---
+  const bdS = 256;
   const bdCanvas = document.createElement('canvas');
-  bdCanvas.width = 256;
-  bdCanvas.height = 256;
+  bdCanvas.width = bdS;
+  bdCanvas.height = bdS;
   const bdCtx = bdCanvas.getContext('2d')!;
+  const bdHeight = new Float32Array(bdS * bdS);
+  const bdRough = new Float32Array(bdS * bdS);
+  const bdMetal = new Float32Array(bdS * bdS);
+
   bdCtx.fillStyle = '#22262e';
-  bdCtx.fillRect(0, 0, 256, 256);
+  bdCtx.fillRect(0, 0, bdS, bdS);
   const bdGrad = bdCtx.createRadialGradient(128, 128, 36, 128, 128, 122);
   bdGrad.addColorStop(0, '#3a3f48');
   bdGrad.addColorStop(0.35, '#8c94a0');
-  bdGrad.addColorStop(0.85, '#b6bec9');
+  bdGrad.addColorStop(0.85, '#c2cad6');
   bdGrad.addColorStop(1, '#585f6a');
   bdCtx.fillStyle = bdGrad;
   bdCtx.beginPath();
   bdCtx.arc(128, 128, 120, 0, Math.PI * 2);
   bdCtx.fill();
-  // Cross-drilled holes & slots
-  bdCtx.fillStyle = '#1b1e24';
-  for (let a = 0; a < 12; a++) {
-    const ang = (a / 12) * Math.PI * 2;
-    for (const r of [68, 86, 102]) {
-      bdCtx.beginPath();
-      bdCtx.arc(128 + Math.cos(ang + r * 0.008) * r, 128 + Math.sin(ang + r * 0.008) * r, 3.2, 0, Math.PI * 2);
-      bdCtx.fill();
+
+  // Concentric lathe brush grooves in albedo/height/roughness/metalness
+  for (let y = 0; y < bdS; y++) {
+    for (let x = 0; x < bdS; x++) {
+      const dx = x - 128;
+      const dy = y - 128;
+      const r = Math.hypot(dx, dy);
+      const i = y * bdS + x;
+      const ring = 0.5 + 0.5 * Math.sin(r * 2.15) * Math.cos(r * 0.43);
+      if (r > 42 && r < 119) {
+        bdHeight[i] = 0.65 + ring * 0.2;
+        bdRough[i] = 0.18 + ring * 0.16;
+        bdMetal[i] = 0.96;
+      } else {
+        bdHeight[i] = 0.42;
+        bdRough[i] = 0.55;
+        bdMetal[i] = 0.58;
+      }
     }
   }
-  const brakeDiscMap = register(new THREE.CanvasTexture(bdCanvas), true, 1, 1);
+  // Cross-drilled ventilation holes & slots
+  bdCtx.fillStyle = '#15181e';
+  for (let a = 0; a < 12; a++) {
+    const ang = (a / 12) * Math.PI * 2;
+    for (const r of [66, 84, 102]) {
+      const hx = 128 + Math.cos(ang + r * 0.008) * r;
+      const hy = 128 + Math.sin(ang + r * 0.008) * r;
+      bdCtx.beginPath();
+      bdCtx.arc(hx, hy, 3.6, 0, Math.PI * 2);
+      bdCtx.fill();
 
-  // 5. TERRAIN (seamless tileable fBm volcanic basalt, moss & forest floor)
+      const ihx = Math.round(hx);
+      const ihy = Math.round(hy);
+      for (let oy = -4; oy <= 4; oy++) {
+        for (let ox = -4; ox <= 4; ox++) {
+          if (ox * ox + oy * oy <= 14) {
+            const px = Math.max(0, Math.min(bdS - 1, ihx + ox));
+            const py = Math.max(0, Math.min(bdS - 1, ihy + oy));
+            const idx = py * bdS + px;
+            bdHeight[idx] = 0.05;
+            bdRough[idx] = 0.92;
+            bdMetal[idx] = 0.1;
+          }
+        }
+      }
+    }
+  }
+  const brakeDiscMap = register(bdCanvas, true, 1, 1, true);
+  const brakeDiscNormal = register(heightfieldToNormalCanvas(bdHeight, bdS, bdS, 2.8, false), false, 1, 1, true);
+  const brakeDiscRoughness = register(makeGrayscaleCanvas(bdRough, bdS, bdS), false, 1, 1, true);
+  const brakeDiscMetalness = register(makeGrayscaleCanvas(bdMetal, bdS, bdS), false, 1, 1, true);
+
+  // --- 5. TERRAIN PBR (256x256 seamless basalt, moss & humus) ---
+  const terS = 256;
   const terCanvas = document.createElement('canvas');
-  terCanvas.width = 256;
-  terCanvas.height = 256;
+  terCanvas.width = terS;
+  terCanvas.height = terS;
   const tctx = terCanvas.getContext('2d')!;
-  const tbCanvas = document.createElement('canvas');
-  tbCanvas.width = 256;
-  tbCanvas.height = 256;
-  const tbctx = tbCanvas.getContext('2d')!;
-  const trng = mulberry32(9911);
+  const terImg = tctx.createImageData(terS, terS);
+  const terHeight = new Float32Array(terS * terS);
+  const terRough = new Float32Array(terS * terS);
 
-  const terImg = tctx.createImageData(256, 256);
-  const tbImg = tbctx.createImageData(256, 256);
-  for (let y = 0; y < 256; y += 2) {
-    const v = y / 256;
-    for (let x = 0; x < 256; x += 2) {
-      const u = x / 256;
+  for (let y = 0; y < terS; y += 2) {
+    const v = y / terS;
+    for (let x = 0; x < terS; x += 2) {
+      const u = x / terS;
       const n1 = tileableFbm2D(u, v, 4, 4, 303);
       const n2 = domainWarpTileable2D(u, v, 3, 0.18, 409);
+      const fine = tileableFbm2D(u, v, 18, 2, 509);
       const mossMask = smoothstep(0.32, 0.68, n2);
       const rockMask = smoothstep(0.55, 0.85, n1);
 
-      // Blend forest floor humus -> mossy green -> volcanic basalt gray
       let r = 46 + n1 * 24;
       let g = 42 + n1 * 22;
       let b = 34 + n1 * 18;
-      r = r * (1 - mossMask) + (32 + n1 * 26) * mossMask;
-      g = g * (1 - mossMask) + (56 + n1 * 34) * mossMask;
+      r = r * (1 - mossMask) + (30 + n1 * 26) * mossMask;
+      g = g * (1 - mossMask) + (58 + n1 * 34) * mossMask;
       b = b * (1 - mossMask) + (28 + n1 * 20) * mossMask;
-      r = r * (1 - rockMask * 0.7) + (62 + n2 * 28) * (rockMask * 0.7);
-      g = g * (1 - rockMask * 0.7) + (65 + n2 * 28) * (rockMask * 0.7);
-      b = b * (1 - rockMask * 0.7) + (62 + n2 * 26) * (rockMask * 0.7);
+      r = r * (1 - rockMask * 0.7) + (64 + n2 * 28) * (rockMask * 0.7);
+      g = g * (1 - rockMask * 0.7) + (67 + n2 * 28) * (rockMask * 0.7);
+      b = b * (1 - rockMask * 0.7) + (64 + n2 * 26) * (rockMask * 0.7);
 
-      const bv = Math.max(0, Math.min(255, Math.round(n1 * 185 + n2 * 65)));
+      const hVal = Math.max(0, Math.min(1, n1 * 0.52 + n2 * 0.28 + fine * 0.2));
+      // Basalt rock patches catch slightly sharper sky specular than velvety moss
+      const rVal = Math.max(0.68, Math.min(0.98, 0.96 - rockMask * 0.24 + (fine - 0.5) * 0.08));
+
       for (let dy = 0; dy < 2; dy++) {
         for (let dx = 0; dx < 2; dx++) {
-          const idx = ((y + dy) * 256 + (x + dx)) * 4;
+          const pIdx = (y + dy) * terS + (x + dx);
+          const idx = pIdx * 4;
           terImg.data[idx] = r;
           terImg.data[idx + 1] = g;
           terImg.data[idx + 2] = b;
           terImg.data[idx + 3] = 255;
-          tbImg.data[idx] = tbImg.data[idx + 1] = tbImg.data[idx + 2] = bv;
-          tbImg.data[idx + 3] = 255;
+          terHeight[pIdx] = hVal;
+          terRough[pIdx] = rVal;
         }
       }
     }
   }
   tctx.putImageData(terImg, 0, 0);
-  tbctx.putImageData(tbImg, 0, 0);
-  const terrainMap = register(new THREE.CanvasTexture(terCanvas), true, 34, 34);
-  const terrainBump = register(new THREE.CanvasTexture(tbCanvas), false, 34, 34);
+  const terrainMap = register(terCanvas, true, 34, 34);
+  const terrainNormal = register(heightfieldToNormalCanvas(terHeight, terS, terS, 3.4, true), false, 34, 34);
+  const terrainRoughness = register(makeGrayscaleCanvas(terRough, terS, terS), false, 34, 34);
 
-  // 6. GUARDRAIL W-BEAM METAL
+  // --- 6. GUARDRAIL W-BEAM GALVANIZED METAL PBR (256x128) ---
+  const grW = 256;
+  const grH = 128;
   const grCanvas = document.createElement('canvas');
-  grCanvas.width = 256;
-  grCanvas.height = 128;
+  grCanvas.width = grW;
+  grCanvas.height = grH;
   const gctx = grCanvas.getContext('2d')!;
-  const gg = gctx.createLinearGradient(0, 0, 0, 128);
+  const trng = mulberry32(9911);
+
+  const gg = gctx.createLinearGradient(0, 0, 0, grH);
   gg.addColorStop(0, '#9aa2ad');
   gg.addColorStop(0.22, '#dce2ea');
   gg.addColorStop(0.5, '#6d7580');
   gg.addColorStop(0.78, '#d4dbe4');
   gg.addColorStop(1, '#78818c');
   gctx.fillStyle = gg;
-  gctx.fillRect(0, 0, 256, 128);
-  // Subtle grime + reflectors
-  gctx.fillStyle = 'rgba(20,22,26,0.12)';
-  for (let i = 0; i < 40; i++) {
-    gctx.fillRect(trng() * 256, trng() * 128, 12 + trng() * 28, 2 + trng() * 4);
+  gctx.fillRect(0, 0, grW, grH);
+
+  const grHeight = new Float32Array(grW * grH);
+  const grRough = new Float32Array(grW * grH);
+  const grMetal = new Float32Array(grW * grH);
+  for (let y = 0; y < grH; y++) {
+    const ny = y / grH;
+    // W-beam corrugated profile: two horizontal crests + central valley
+    const wProfile = 0.5 + 0.5 * Math.cos((ny - 0.25) * Math.PI * 4);
+    for (let x = 0; x < grW; x++) {
+      const i = y * grW + x;
+      const grime = tileableFbm2D(x / grW, ny, 8, 2, 353);
+      grHeight[i] = wProfile * 0.8 + grime * 0.1;
+      grRough[i] = 0.26 + grime * 0.28;
+      grMetal[i] = 0.88 - grime * 0.26;
+    }
   }
-  // Bolt heads
+  gctx.fillStyle = 'rgba(20,22,26,0.14)';
+  for (let i = 0; i < 48; i++) {
+    gctx.fillRect(trng() * grW, trng() * grH, 12 + trng() * 28, 2 + trng() * 4);
+  }
+  // Raised galvanized bolt heads
   gctx.fillStyle = '#484f59';
   for (const bx of [32, 128, 224]) {
     gctx.beginPath();
-    gctx.arc(bx, 64, 5, 0, Math.PI * 2);
+    gctx.arc(bx, 64, 5.5, 0, Math.PI * 2);
     gctx.fill();
+    for (let oy = -6; oy <= 6; oy++) {
+      for (let ox = -6; ox <= 6; ox++) {
+        const d2 = ox * ox + oy * oy;
+        if (d2 <= 32) {
+          const px = Math.max(0, Math.min(grW - 1, bx + ox));
+          const py = Math.max(0, Math.min(grH - 1, 64 + oy));
+          const idx = py * grW + px;
+          grHeight[idx] = Math.min(1, 0.88 + (1 - d2 / 36) * 0.12);
+          grRough[idx] = 0.42;
+          grMetal[idx] = 0.82;
+        }
+      }
+    }
   }
-  const guardrailMap = register(new THREE.CanvasTexture(grCanvas), true, 1, 1);
+  const guardrailMap = register(grCanvas, true);
+  const guardrailNormal = register(heightfieldToNormalCanvas(grHeight, grW, grH, 3.6, true), false);
+  const guardrailRoughness = register(makeGrayscaleCanvas(grRough, grW, grH), false);
+  const guardrailMetalness = register(makeGrayscaleCanvas(grMetal, grW, grH), false);
 
-  // 7. WEATHERED CONCRETE (tunnel & retaining walls with fBm staining)
+  // --- 7. WEATHERED FORMWORK CONCRETE PBR (256x256) ---
+  const ccS = 256;
   const concCanvas = document.createElement('canvas');
-  concCanvas.width = 256;
-  concCanvas.height = 256;
+  concCanvas.width = ccS;
+  concCanvas.height = ccS;
   const cctx = concCanvas.getContext('2d')!;
-  const concImg = cctx.createImageData(256, 256);
-  for (let y = 0; y < 256; y += 2) {
-    for (let x = 0; x < 256; x += 2) {
-      const n = tileableFbm2D(x / 256, y / 256, 4, 4, 617);
-      const streak = tileableFbm2D(x / 256, y / 512, 8, 2, 701);
-      const v = Math.max(40, Math.min(165, 72 + n * 48 - streak * 24));
+  const concImg = cctx.createImageData(ccS, ccS);
+  const concHeight = new Float32Array(ccS * ccS);
+  const concRough = new Float32Array(ccS * ccS);
+
+  for (let y = 0; y < ccS; y += 2) {
+    for (let x = 0; x < ccS; x += 2) {
+      const n = tileableFbm2D(x / ccS, y / ccS, 4, 4, 617);
+      const pores = tileableFbm2D(x / ccS, y / ccS, 24, 2, 653);
+      const streak = tileableFbm2D(x / ccS, y / (ccS * 2), 8, 2, 701);
+      const v = Math.max(36, Math.min(172, 74 + n * 48 - streak * 26 + (pores - 0.5) * 14));
+      const hVal = Math.max(0, Math.min(1, 0.45 + n * 0.25 + pores * 0.26 - streak * 0.1));
+      // Vertical rain-runoff streaks lower concrete roughness slightly
+      const rVal = Math.max(0.6, Math.min(0.96, 0.92 - streak * 0.22 + (pores - 0.5) * 0.08));
+
       for (let dy = 0; dy < 2; dy++) {
         for (let dx = 0; dx < 2; dx++) {
-          const idx = ((y + dy) * 256 + (x + dx)) * 4;
+          const pIdx = (y + dy) * ccS + (x + dx);
+          const idx = pIdx * 4;
           concImg.data[idx] = v;
           concImg.data[idx + 1] = v + 2;
           concImg.data[idx + 2] = v + 6;
           concImg.data[idx + 3] = 255;
+          concHeight[pIdx] = hVal;
+          concRough[pIdx] = rVal;
         }
       }
     }
   }
   cctx.putImageData(concImg, 0, 0);
-  // Formwork panel seams
-  cctx.strokeStyle = 'rgba(26,30,36,0.48)';
+  // Recessed formwork seams in albedo & height
+  cctx.strokeStyle = 'rgba(22,26,32,0.52)';
   cctx.lineWidth = 2;
-  for (let y = 0; y <= 256; y += 64) {
+  for (let y = 0; y <= ccS; y += 64) {
     cctx.beginPath();
     cctx.moveTo(0, y);
-    cctx.lineTo(256, y);
+    cctx.lineTo(ccS, y);
     cctx.stroke();
+    for (let x = 0; x < ccS; x++) {
+      const py = Math.min(ccS - 1, y);
+      concHeight[py * ccS + x] = 0.08;
+      if (py + 1 < ccS) concHeight[(py + 1) * ccS + x] = 0.16;
+    }
   }
-  for (let x = 0; x <= 256; x += 128) {
+  for (let x = 0; x <= ccS; x += 128) {
     cctx.beginPath();
     cctx.moveTo(x, 0);
-    cctx.lineTo(x, 256);
+    cctx.lineTo(x, ccS);
     cctx.stroke();
+    for (let y = 0; y < ccS; y++) {
+      const px = Math.min(ccS - 1, x);
+      concHeight[y * ccS + px] = 0.08;
+      if (px + 1 < ccS) concHeight[y * ccS + px + 1] = 0.16;
+    }
   }
-  const concreteMap = register(new THREE.CanvasTexture(concCanvas), true, 2, 1);
+  const concreteMap = register(concCanvas, true, 2, 1);
+  const concreteNormal = register(heightfieldToNormalCanvas(concHeight, ccS, ccS, 3.0, true), false, 2, 1);
+  const concreteRoughness = register(makeGrayscaleCanvas(concRough, ccS, ccS), false, 2, 1);
 
-  // 8. BILLOWING SMOKE PUFF SPRITE (domain-warped organic cloud noise)
+  // --- 8. MOSSY JAPANESE GRANITE STONE PBR (toro lanterns & boulders, 256x256) ---
+  const stS = 256;
+  const stCanvas = document.createElement('canvas');
+  stCanvas.width = stS;
+  stCanvas.height = stS;
+  const stCtx = stCanvas.getContext('2d')!;
+  const stImg = stCtx.createImageData(stS, stS);
+  const stHeight = new Float32Array(stS * stS);
+  const stRough = new Float32Array(stS * stS);
+
+  for (let y = 0; y < stS; y += 2) {
+    for (let x = 0; x < stS; x += 2) {
+      const u = x / stS;
+      const v = y / stS;
+      const speck = tileableFbm2D(u, v, 20, 3, 733);
+      const macro = tileableFbm2D(u, v, 5, 3, 761);
+      const moss = smoothstep(0.58, 0.82, domainWarpTileable2D(u, v, 3, 0.2, 797));
+      const base = 98 + macro * 42 + (speck - 0.5) * 44;
+      const rr = base * (1 - moss * 0.58) + 46 * (moss * 0.58);
+      const gg = (base + 2) * (1 - moss * 0.42) + 74 * (moss * 0.42);
+      const bb = (base + 4) * (1 - moss * 0.65) + 38 * (moss * 0.65);
+
+      const hVal = Math.max(0, Math.min(1, speck * 0.58 + macro * 0.42));
+      const rVal = Math.max(0.72, Math.min(0.98, 0.82 + moss * 0.14 + (1 - speck) * 0.08));
+
+      for (let dy = 0; dy < 2; dy++) {
+        for (let dx = 0; dx < 2; dx++) {
+          const pIdx = (y + dy) * stS + (x + dx);
+          const idx = pIdx * 4;
+          stImg.data[idx] = rr;
+          stImg.data[idx + 1] = gg;
+          stImg.data[idx + 2] = bb;
+          stImg.data[idx + 3] = 255;
+          stHeight[pIdx] = hVal;
+          stRough[pIdx] = rVal;
+        }
+      }
+    }
+  }
+  stCtx.putImageData(stImg, 0, 0);
+  const stoneMap = register(stCanvas, true);
+  const stoneNormal = register(heightfieldToNormalCanvas(stHeight, stS, stS, 3.2, true), false);
+  const stoneRoughness = register(makeGrayscaleCanvas(stRough, stS, stS), false);
+
+  // --- 9. TORII VERMILION LACQUERED WOOD PBR (128x256) ---
+  const twW = 128;
+  const twH = 256;
+  const twCanvas = document.createElement('canvas');
+  twCanvas.width = twW;
+  twCanvas.height = twH;
+  const twCtx = twCanvas.getContext('2d')!;
+  const twImg = twCtx.createImageData(twW, twH);
+  const twHeight = new Float32Array(twW * twH);
+  const twRough = new Float32Array(twW * twH);
+
+  for (let y = 0; y < twH; y += 2) {
+    for (let x = 0; x < twW; x += 2) {
+      const n = tileableFbm2D(x / 64, y / 512, 8, 3, 911);
+      const r = Math.max(95, Math.min(220, 168 + (n - 0.5) * 72));
+      const g = Math.max(12, Math.min(72, 34 + (n - 0.5) * 28));
+      const b = Math.max(10, Math.min(54, 24 + (n - 0.5) * 20));
+      const hVal = Math.max(0, Math.min(1, n));
+      // Lacquered wood: slightly glossy ridges, rougher pores
+      const rVal = Math.max(0.32, Math.min(0.66, 0.36 + (1 - n) * 0.28));
+      for (let dy = 0; dy < 2; dy++) {
+        for (let dx = 0; dx < 2; dx++) {
+          const pIdx = (y + dy) * twW + (x + dx);
+          const idx = pIdx * 4;
+          twImg.data[idx] = r;
+          twImg.data[idx + 1] = g;
+          twImg.data[idx + 2] = b;
+          twImg.data[idx + 3] = 255;
+          twHeight[pIdx] = hVal;
+          twRough[pIdx] = rVal;
+        }
+      }
+    }
+  }
+  twCtx.putImageData(twImg, 0, 0);
+  const toriiWoodMap = register(twCanvas, true, 1, 2);
+  const toriiWoodNormal = register(heightfieldToNormalCanvas(twHeight, twW, twH, 2.2, true), false, 1, 2);
+  const toriiWoodRoughness = register(makeGrayscaleCanvas(twRough, twW, twH), false, 1, 2);
+
+  // --- 10. SUGI CEDAR BARK PBR (128x256) ---
+  const bkW = 128;
+  const bkH = 256;
+  const bkCanvas = document.createElement('canvas');
+  bkCanvas.width = bkW;
+  bkCanvas.height = bkH;
+  const bkCtx = bkCanvas.getContext('2d')!;
+  const bkImg = bkCtx.createImageData(bkW, bkH);
+  const bkHeight = new Float32Array(bkW * bkH);
+  const bkRough = new Float32Array(bkW * bkH);
+
+  for (let y = 0; y < bkH; y += 2) {
+    for (let x = 0; x < bkW; x += 2) {
+      const furrow = tileableFbm2D(x / bkW, y / 1024, 12, 4, 977);
+      const v = Math.max(20, Math.min(112, 32 + furrow * 64));
+      for (let dy = 0; dy < 2; dy++) {
+        for (let dx = 0; dx < 2; dx++) {
+          const pIdx = (y + dy) * bkW + (x + dx);
+          const idx = pIdx * 4;
+          bkImg.data[idx] = v + 14;
+          bkImg.data[idx + 1] = v;
+          bkImg.data[idx + 2] = Math.max(12, v - 8);
+          bkImg.data[idx + 3] = 255;
+          bkHeight[pIdx] = furrow;
+          bkRough[pIdx] = 0.86 + (1 - furrow) * 0.12;
+        }
+      }
+    }
+  }
+  bkCtx.putImageData(bkImg, 0, 0);
+  const barkMap = register(bkCanvas, true, 1, 2);
+  const barkNormal = register(heightfieldToNormalCanvas(bkHeight, bkW, bkH, 3.8, true), false, 1, 2);
+  const barkRoughness = register(makeGrayscaleCanvas(bkRough, bkW, bkH), false, 1, 2);
+
+  // --- 11. BRUSHED METAL MICRO-NORMAL (rims, exhausts, intercooler) ---
+  const bmS = 128;
+  const bmHeight = new Float32Array(bmS * bmS);
+  const bmRng = mulberry32(2025);
+  for (let y = 0; y < bmS; y++) {
+    const rowBias = (bmRng() - 0.5) * 0.45;
+    for (let x = 0; x < bmS; x++) {
+      bmHeight[y * bmS + x] = 0.5 + rowBias + (tileableFbm2D(x / bmS, y / bmS, 2, 2, 881) - 0.5) * 0.3;
+    }
+  }
+  const brushedMetalNormal = register(heightfieldToNormalCanvas(bmHeight, bmS, bmS, 1.5, true), false, 2, 2);
+
+  // --- 12. BILLOWING SMOKE PUFF SPRITE ---
   const smCanvas = document.createElement('canvas');
   smCanvas.width = 128;
   smCanvas.height = 128;
@@ -404,10 +811,9 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     }
   }
   smCtx.putImageData(smImg, 0, 0);
-  const smokeSprite = register(new THREE.CanvasTexture(smCanvas), true, 1, 1);
-  smokeSprite.wrapS = smokeSprite.wrapT = THREE.ClampToEdgeWrapping;
+  const smokeSprite = register(smCanvas, true, 1, 1, true);
 
-  // 9. SPARK / FLAME SPRITE
+  // --- 13. SPARK / FLAME SPRITE ---
   const spCanvas = document.createElement('canvas');
   spCanvas.width = 64;
   spCanvas.height = 64;
@@ -419,10 +825,9 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   spg.addColorStop(1, 'rgba(255,40,0,0)');
   spCtx.fillStyle = spg;
   spCtx.fillRect(0, 0, 64, 64);
-  const sparkSprite = register(new THREE.CanvasTexture(spCanvas), true, 1, 1);
-  sparkSprite.wrapS = sparkSprite.wrapT = THREE.ClampToEdgeWrapping;
+  const sparkSprite = register(spCanvas, true, 1, 1, true);
 
-  // 10. SAKURA PETAL SPRITE
+  // --- 14. SAKURA PETAL SPRITE ---
   const skCanvas = document.createElement('canvas');
   skCanvas.width = 64;
   skCanvas.height = 64;
@@ -438,10 +843,9 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   skCtx.quadraticCurveTo(32, 20, 40, 10);
   skCtx.bezierCurveTo(58, 12, 56, 38, 32, 56);
   skCtx.fill();
-  const sakuraSprite = register(new THREE.CanvasTexture(skCanvas), true, 1, 1);
-  sakuraSprite.wrapS = sakuraSprite.wrapT = THREE.ClampToEdgeWrapping;
+  const sakuraSprite = register(skCanvas, true, 1, 1, true);
 
-  // 11. SOFT CONTACT SHADOW
+  // --- 15. SOFT CONTACT SHADOW ---
   const csCanvas = document.createElement('canvas');
   csCanvas.width = 256;
   csCanvas.height = 256;
@@ -453,10 +857,9 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   csg.addColorStop(1, 'rgba(0,0,0,0)');
   csCtx.fillStyle = csg;
   csCtx.fillRect(0, 0, 256, 256);
-  const contactShadow = register(new THREE.CanvasTexture(csCanvas), true, 1, 1);
-  contactShadow.wrapS = contactShadow.wrapT = THREE.ClampToEdgeWrapping;
+  const contactShadow = register(csCanvas, true, 1, 1, true);
 
-  // 12. UNDERGLOW GLOW TEXTURE
+  // --- 16. UNDERGLOW GLOW TEXTURE ---
   const ugCanvas = document.createElement('canvas');
   ugCanvas.width = 256;
   ugCanvas.height = 256;
@@ -468,10 +871,9 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   ugg.addColorStop(1, 'rgba(255,255,255,0)');
   ugCtx.fillStyle = ugg;
   ugCtx.fillRect(0, 0, 256, 256);
-  const underglowTexture = register(new THREE.CanvasTexture(ugCanvas), true, 1, 1);
-  underglowTexture.wrapS = underglowTexture.wrapT = THREE.ClampToEdgeWrapping;
+  const underglowTexture = register(ugCanvas, true, 1, 1, true);
 
-  // 13. JAPANESE LICENSE PLATE
+  // --- 17. JAPANESE LICENSE PLATE ---
   const lpCanvas = document.createElement('canvas');
   lpCanvas.width = 256;
   lpCanvas.height = 128;
@@ -487,10 +889,9 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   lpCtx.fillText('品川 301', 128, 42);
   lpCtx.font = 'bold 62px monospace';
   lpCtx.fillText('77-86', 128, 102);
-  const licensePlate = register(new THREE.CanvasTexture(lpCanvas), true, 1, 1);
-  licensePlate.wrapS = licensePlate.wrapT = THREE.ClampToEdgeWrapping;
+  const licensePlate = register(lpCanvas, true, 1, 1, true);
 
-  // 14. JAPANESE CORNER CHEVRON SIGN
+  // --- 18. JAPANESE CORNER CHEVRON SIGN ---
   const chCanvas = document.createElement('canvas');
   chCanvas.width = 256;
   chCanvas.height = 128;
@@ -516,71 +917,43 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   chCtx.lineTo(210, 116);
   chCtx.closePath();
   chCtx.fill();
-  const chevronSign = register(new THREE.CanvasTexture(chCanvas), true, 1, 1);
-  chevronSign.wrapS = chevronSign.wrapT = THREE.ClampToEdgeWrapping;
-
-  // 15. TORII VERMILION WOOD (stretched procedural fBm grain)
-  const twCanvas = document.createElement('canvas');
-  twCanvas.width = 128;
-  twCanvas.height = 256;
-  const twCtx = twCanvas.getContext('2d')!;
-  const twImg = twCtx.createImageData(128, 256);
-  for (let y = 0; y < 256; y += 2) {
-    for (let x = 0; x < 128; x += 2) {
-      const n = tileableFbm2D(x / 64, y / 512, 8, 3, 911);
-      const r = Math.max(95, Math.min(220, 165 + (n - 0.5) * 72));
-      const g = Math.max(12, Math.min(72, 34 + (n - 0.5) * 28));
-      const b = Math.max(10, Math.min(54, 24 + (n - 0.5) * 20));
-      for (let dy = 0; dy < 2; dy++) {
-        for (let dx = 0; dx < 2; dx++) {
-          const idx = ((y + dy) * 128 + (x + dx)) * 4;
-          twImg.data[idx] = r;
-          twImg.data[idx + 1] = g;
-          twImg.data[idx + 2] = b;
-          twImg.data[idx + 3] = 255;
-        }
-      }
-    }
-  }
-  twCtx.putImageData(twImg, 0, 0);
-  const toriiWoodMap = register(new THREE.CanvasTexture(twCanvas), true, 1, 2);
-
-  // 16. TREE BARK (deep ridged procedural fBm bark furrows)
-  const bkCanvas = document.createElement('canvas');
-  bkCanvas.width = 128;
-  bkCanvas.height = 256;
-  const bkCtx = bkCanvas.getContext('2d')!;
-  const bkImg = bkCtx.createImageData(128, 256);
-  for (let y = 0; y < 256; y += 2) {
-    for (let x = 0; x < 128; x += 2) {
-      const furrow = tileableFbm2D(x / 128, y / 1024, 12, 4, 977);
-      const v = Math.max(20, Math.min(110, 32 + furrow * 62));
-      for (let dy = 0; dy < 2; dy++) {
-        for (let dx = 0; dx < 2; dx++) {
-          const idx = ((y + dy) * 128 + (x + dx)) * 4;
-          bkImg.data[idx] = v + 14;
-          bkImg.data[idx + 1] = v;
-          bkImg.data[idx + 2] = Math.max(12, v - 8);
-          bkImg.data[idx + 3] = 255;
-        }
-      }
-    }
-  }
-  bkCtx.putImageData(bkImg, 0, 0);
-  const barkMap = register(new THREE.CanvasTexture(bkCanvas), true, 1, 2);
+  const chevronSign = register(chCanvas, true, 1, 1, true);
 
   return {
     asphaltMap,
+    asphaltNormal,
     asphaltRoughness,
-    asphaltBump,
+    asphaltAO,
     carbonMap,
-    carbonBump,
+    carbonNormal,
+    carbonRoughness,
     tireTreadMap,
+    tireTreadNormal,
+    tireTreadRoughness,
     brakeDiscMap,
+    brakeDiscNormal,
+    brakeDiscRoughness,
+    brakeDiscMetalness,
     terrainMap,
-    terrainBump,
+    terrainNormal,
+    terrainRoughness,
     guardrailMap,
+    guardrailNormal,
+    guardrailRoughness,
+    guardrailMetalness,
     concreteMap,
+    concreteNormal,
+    concreteRoughness,
+    stoneMap,
+    stoneNormal,
+    stoneRoughness,
+    toriiWoodMap,
+    toriiWoodNormal,
+    toriiWoodRoughness,
+    barkMap,
+    barkNormal,
+    barkRoughness,
+    brushedMetalNormal,
     smokeSprite,
     sparkSprite,
     sakuraSprite,
@@ -588,8 +961,6 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     underglowTexture,
     licensePlate,
     chevronSign,
-    toriiWoodMap,
-    barkMap,
     disposeAll: () => {
       for (const t of allTextures) t.dispose();
     },
