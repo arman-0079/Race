@@ -1,11 +1,12 @@
 import { memo, useEffect, useMemo, useState } from 'react';
-import { Aperture, Camera, Gamepad2, Music, Pause, RotateCcw, Sliders, SlidersHorizontal, Volume2, VolumeX, Flame } from 'lucide-react';
+import { Aperture, Camera, Gamepad2, Maximize2, Minimize2, Music, Pause, RotateCcw, Sliders, SlidersHorizontal, Volume2, VolumeX, Flame } from 'lucide-react';
 import type { HudSnapshot, InputState } from '../game/types';
 import { TouchControls, type TouchMode } from './TouchControls';
 
 interface HudOverlayProps {
   hud: HudSnapshot;
   garageOpen: boolean;
+  isFullscreen: boolean;
   onToggleMute: () => void;
   onToggleMusic: () => void;
   onEnterPhoto: () => void;
@@ -14,6 +15,7 @@ interface HudOverlayProps {
   onResetCar: () => void;
   onPause: () => void;
   onOpenSettings: () => void;
+  onToggleFullscreen: () => void;
   onTouchInput: (partial: Partial<InputState>) => void;
   mapCoord: [number, number];
   rivalMapCoord: [number, number] | null;
@@ -37,6 +39,7 @@ function detectTouchDevice(): boolean {
 export const HudOverlay = memo(function HudOverlay({
   hud,
   garageOpen,
+  isFullscreen,
   onToggleMute,
   onToggleMusic,
   onEnterPhoto,
@@ -45,6 +48,7 @@ export const HudOverlay = memo(function HudOverlay({
   onResetCar,
   onPause,
   onOpenSettings,
+  onToggleFullscreen,
   onTouchInput,
   mapCoord,
   rivalMapCoord,
@@ -304,10 +308,25 @@ export const HudOverlay = memo(function HudOverlay({
                 type="button"
                 onClick={onOpenSettings}
                 title="Graphics Settings"
-                className="min-h-[40px] min-w-[40px] sm:h-9 sm:w-9 sm:min-h-0 sm:min-w-0 rounded-lg border border-white/12 flex items-center justify-center text-white/80 hover:text-amber-300 hover:border-amber-400/60 transition-colors cursor-pointer"
+                className="min-h-[40px] min-w-[40px] sm:h-9 sm:w-9 sm:min-h-0 sm:min-w-0 [@media(max-height:460px)]:h-8 [@media(max-height:460px)]:w-8 [@media(max-height:460px)]:min-h-0 [@media(max-height:460px)]:min-w-0 rounded-lg border border-white/12 flex items-center justify-center text-white/80 hover:text-amber-300 hover:border-amber-400/60 transition-colors cursor-pointer"
                 style={{ backgroundColor: 'rgba(10, 13, 20, 0.84)' }}
               >
                 <SlidersHorizontal className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={onToggleFullscreen}
+                title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Landscape'}
+                aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Landscape'}
+                className={`min-h-[40px] min-w-[40px] sm:h-9 sm:w-9 sm:min-h-0 sm:min-w-0 [@media(max-height:460px)]:h-8 [@media(max-height:460px)]:w-8 [@media(max-height:460px)]:min-h-0 [@media(max-height:460px)]:min-w-0 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
+                  isFullscreen
+                    ? 'border-amber-500/60 text-amber-300'
+                    : 'border-white/12 text-white/80 hover:text-white hover:border-white/35'
+                }`}
+                style={{ backgroundColor: 'rgba(10, 13, 20, 0.84)' }}
+              >
+                {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
               </button>
 
               <button
@@ -348,10 +367,10 @@ export const HudOverlay = memo(function HudOverlay({
               </div>
             )}
 
-            {/* Sleek corner minimap (desktop & tablet when touch pad doesn't crowd top) */}
+            {/* Sleek corner minimap (desktop & tablet when touch pad doesn't crowd short landscape screen) */}
             {!garageOpen && (
               <div
-                className="hidden sm:block w-24 h-24 rounded-lg border border-white/12 p-1.5"
+                className="hidden sm:block [@media(max-height:460px)]:hidden w-24 h-24 rounded-lg border border-white/12 p-1.5"
                 style={{ backgroundColor: 'rgba(10, 13, 20, 0.72)' }}
               >
                 <svg viewBox="0 0 100 100" className="w-full h-full">

@@ -103,11 +103,49 @@ export interface PerformanceTelemetry {
 
 const STORAGE_KEY = 'touge_graphics_v2';
 
+export function isMobileGraphicsTarget(): boolean {
+  if (typeof window === 'undefined') return false;
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const uaMobile = /Android|iPhone|iPad|iPod|Mobile|webOS|BlackBerry|IEMobile|Opera Mini/i.test(ua);
+  const isTouch = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  const touchSmall =
+    typeof navigator !== 'undefined' &&
+    navigator.maxTouchPoints > 0 &&
+    Math.min(window.innerWidth, window.innerHeight) <= 920;
+  return uaMobile || isTouch || touchSmall;
+}
+
+export function getMobileSafeDefaultSettings(): GraphicsSettings {
+  const nav = typeof navigator !== 'undefined' ? (navigator as Navigator & { deviceMemory?: number }) : undefined;
+  const cores = nav?.hardwareConcurrency ?? 4;
+  const memGb = nav?.deviceMemory ?? 4;
+  if (cores <= 4 || memGb <= 3) {
+    return {
+      ...GRAPHICS_PRESETS.low,
+      autoAdapt: true,
+      resolutionScale: 0.72,
+    };
+  }
+  return {
+    ...GRAPHICS_PRESETS.medium,
+    autoAdapt: true,
+    resolutionScale: 0.78,
+    shadowQuality: 'low',
+    antiAliasing: false,
+    reflectionQuality: 'off',
+    ambientOcclusion: 'off',
+    postProcessing: 'off',
+    environmentDetail: 'low',
+    particleQuality: 'low',
+    motionBlur: 0,
+  };
+}
+
 export function detectDefaultPreset(): GraphicsQuality {
   if (typeof window === 'undefined') return 'high';
-  const isTouch = window.matchMedia?.('(pointer: coarse)').matches || window.innerWidth < 768;
+  const isMobile = isMobileGraphicsTarget();
   const cores = typeof navigator !== 'undefined' && navigator.hardwareConcurrency ? navigator.hardwareConcurrency : 4;
-  if (isTouch) return cores <= 4 ? 'low' : 'medium';
+  if (isMobile) return cores <= 4 ? 'low' : 'medium';
   return cores >= 6 ? 'high' : 'medium';
 }
 
@@ -134,6 +172,9 @@ export function loadGraphicsSettings(): GraphicsSettings {
     }
   } catch {
     // ignore storage errors
+  }
+  if (isMobileGraphicsTarget()) {
+    return getMobileSafeDefaultSettings();
   }
   return { ...GRAPHICS_PRESETS[detectDefaultPreset()] };
 }
@@ -215,7 +256,7 @@ export class AdaptiveQualityController {
     this.status = 'optimal';
   }
 
-  public recordFrame(dtSec: number, enabled: boolean, baseScale: number): {
+  public recordFrame(dtSec: number, enabled: boolean, baseScale: number, isMobile = false): {
     fps: number;
     frameTimeMs: number;
     changed: boolean;
@@ -247,15 +288,24 @@ export class AdaptiveQualityController {
       return { fps, frameTimeMs: avgMs, changed: false };
     }
 
+    // Mobile GPUs use relaxed thermal-friendly thresholds and quicker scale-down to prevent stutter
+    const dropFps = isMobile ? 38 : 46;
+    const boostFps = isMobile ? 52 : 57;
+    const dropStreakSec = isMobile ? 1.6 : 2.2;
+    const boostStreakSec = isMobile ? 4.2 : 4.5;
+    const dropCooldown = isMobile ? 2.0 : 2.6;
+    const boostCooldown = isMobile ? 2.8 : 3.2;
+    const minScaleFloor = isMobile ? 0.5 : 0.55;
+    const minScaleMult = isMobile ? 0.62 : 0.65;
+
     let changed = false;
-    // Hysteresis thresholds: drop below 46 FPS for 2.2s, restore above 57 FPS for 4.5s
-    if (fps < 46) {
+    if (fps < dropFps) {
       this.lowStreak += dtSec;
       this.highStreak = 0;
-      if (this.lowStreak >= 2.2) {
+      if (this.lowStreak >= dropStreakSec) {
         this.lowStreak = 0;
-        this.cooldown = 2.6;
-        const minScale = Math.max(0.55, baseScale * 0.65);
+        this.cooldown = dropCooldown;
+        const minScale = Math.max(minScaleFloor, baseScale * minScaleMult);
         if (this.dynamicScale > minScale + 0.02) {
           this.dynamicScale = Math.max(minScale, +(this.dynamicScale - 0.08).toFixed(2));
           this.status = 'lowering';
@@ -266,12 +316,12 @@ export class AdaptiveQualityController {
           changed = true;
         }
       }
-    } else if (fps > 57) {
+    } else if (fps > boostFps) {
       this.highStreak += dtSec;
       this.lowStreak = 0;
-      if (this.highStreak >= 4.5) {
+      if (this.highStreak >= boostStreakSec) {
         this.highStreak = 0;
-        this.cooldown = 3.2;
+        this.cooldown = boostCooldown;
         if (this.dynamicReflectSkip > 0) {
           this.dynamicReflectSkip -= 1;
           this.status = 'boosting';

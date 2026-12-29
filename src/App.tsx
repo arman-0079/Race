@@ -27,6 +27,14 @@ import { TuningDock } from './components/TuningDock';
 import { PauseFinishModal } from './components/PauseFinishModal';
 import { PhotoModeOverlay } from './components/PhotoModeOverlay';
 import { GraphicsSettingsModal } from './components/GraphicsSettingsModal';
+import { RotateLandscapePrompt } from './components/RotateLandscapePrompt';
+import {
+  enterFullscreenAndLandscape,
+  isFullscreenActive,
+  isMobileDevice,
+  isPortraitViewport,
+  toggleFullscreenLandscape,
+} from './utils/mobileViewport';
 
 function loadSavedTuning(): TuningConfig {
   try {
@@ -67,6 +75,10 @@ export default function App() {
   const [garageOpen, setGarageOpen] = useState(false);
   const [contextLost, setContextLost] = useState(false);
   const [photoSettings, setPhotoSettings] = useState<PhotoSettings>({ ...DEFAULT_PHOTO_SETTINGS });
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(isFullscreenActive);
+  const [isMobile, setIsMobile] = useState<boolean>(isMobileDevice);
+  const [isPortrait, setIsPortrait] = useState<boolean>(isPortraitViewport);
+  const [rotateDismissed, setRotateDismissed] = useState(false);
 
   const [hud, setHud] = useState<HudSnapshot>({
     speedKmh: 0,
@@ -166,6 +178,41 @@ export default function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [hud.photoMode, settingsOpen]);
+
+  // Track fullscreen, mobile, and portrait/landscape orientation changes
+  useEffect(() => {
+    let t1 = 0;
+    let t2 = 0;
+    const syncViewportState = () => {
+      setIsFullscreen(isFullscreenActive());
+      setIsMobile(isMobileDevice());
+      setIsPortrait(isPortraitViewport());
+    };
+    const onOrientationChange = () => {
+      syncViewportState();
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      t1 = window.setTimeout(syncViewportState, 120);
+      t2 = window.setTimeout(syncViewportState, 320);
+    };
+
+    syncViewportState();
+    window.addEventListener('resize', syncViewportState);
+    window.addEventListener('orientationchange', onOrientationChange);
+    document.addEventListener('fullscreenchange', syncViewportState);
+    document.addEventListener('webkitfullscreenchange', syncViewportState);
+    window.visualViewport?.addEventListener('resize', syncViewportState);
+
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.removeEventListener('resize', syncViewportState);
+      window.removeEventListener('orientationchange', onOrientationChange);
+      document.removeEventListener('fullscreenchange', syncViewportState);
+      document.removeEventListener('webkitfullscreenchange', syncViewportState);
+      window.visualViewport?.removeEventListener('resize', syncViewportState);
+    };
+  }, []);
 
   // Poll performance telemetry ONLY while Graphics Settings modal is open
   useEffect(() => {
@@ -296,9 +343,38 @@ export default function App() {
     });
   }, []);
 
+  const handleToggleFullscreen = useCallback(() => {
+    void toggleFullscreenLandscape().then((active) => {
+      setIsFullscreen(active);
+      setIsPortrait(isPortraitViewport());
+    });
+  }, []);
+
+  const handleEnterFullscreenFromPrompt = useCallback(() => {
+    void enterFullscreenAndLandscape().then((active) => {
+      setIsFullscreen(active);
+      const stillPortrait = isPortraitViewport();
+      setIsPortrait(stillPortrait);
+      if (stillPortrait && active) {
+        // Browser entered fullscreen but blocked orientation lock (e.g. iOS Safari)
+        setRotateDismissed(false);
+      }
+    });
+  }, []);
+
+  const handleDismissRotate = useCallback(() => {
+    setRotateDismissed(true);
+  }, []);
+
   const handleStart = useCallback(() => {
     setGarageOpen(false);
     engineRef.current?.setGaragePreview(false);
+    if (isMobileDevice()) {
+      void enterFullscreenAndLandscape().then((active) => {
+        setIsFullscreen(active);
+        setIsPortrait(isPortraitViewport());
+      });
+    }
     engineRef.current?.startRace(mode);
   }, [mode]);
 
@@ -385,7 +461,7 @@ export default function App() {
 
   return (
     <div
-      className="relative w-screen h-screen overflow-hidden bg-[#080a0f]"
+      className="relative w-screen h-screen h-[100dvh] overflow-hidden bg-[#080a0f]"
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -393,7 +469,7 @@ export default function App() {
       onWheel={handleWheel}
     >
       {/* Isolated WebGL canvas mount */}
-      <div ref={mountRef} className="absolute inset-0 w-full h-full" />
+      <div ref={mountRef} className="webgl-mount absolute inset-0 w-full h-full" />
 
       {/* Context lost graceful fallback */}
       {contextLost && (
@@ -421,6 +497,7 @@ export default function App() {
           timeOfDay={timeOfDay}
           weather={weather}
           graphicsQuality={graphicsQuality}
+          isFullscreen={isFullscreen}
           bestScoreFree={bestFree}
           bestScoreAttack={bestAttack}
           bestScoreBattle={bestBattle}
@@ -432,6 +509,7 @@ export default function App() {
           onStart={handleStart}
           onOpenGarage={handleOpenGarage}
           onOpenSettings={handleOpenSettings}
+          onToggleFullscreen={handleToggleFullscreen}
         />
       )}
 
@@ -440,6 +518,7 @@ export default function App() {
         <HudOverlay
           hud={hud}
           garageOpen={garageOpen}
+          isFullscreen={isFullscreen}
           onToggleMute={handleToggleMute}
           onToggleMusic={handleToggleMusic}
           onEnterPhoto={handleEnterPhoto}
@@ -448,6 +527,7 @@ export default function App() {
           onResetCar={handleResetCar}
           onPause={handlePause}
           onOpenSettings={handleOpenSettings}
+          onToggleFullscreen={handleToggleFullscreen}
           onTouchInput={handleTouchInput}
           mapCoord={mapCoord}
           rivalMapCoord={rivalMapCoord}
@@ -506,6 +586,14 @@ export default function App() {
           onChange={handleChangeGraphicsSettings}
           onApplyPreset={handleApplyGraphicsPreset}
           onClose={handleCloseSettings}
+        />
+      )}
+
+      {/* Non-blocking mobile portrait rotate-to-landscape prompt */}
+      {isMobile && isPortrait && !rotateDismissed && !settingsOpen && !hud.photoMode && (
+        <RotateLandscapePrompt
+          onEnterFullscreen={handleEnterFullscreenFromPrompt}
+          onDismiss={handleDismissRotate}
         />
       )}
     </div>

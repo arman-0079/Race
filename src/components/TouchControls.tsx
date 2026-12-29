@@ -180,9 +180,9 @@ export function TouchControls({
   };
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex flex-col gap-2 safe-pad">
+    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-20 flex flex-col gap-2 [@media(max-height:460px)]:gap-1 safe-pad">
       {/* Compact control mode strip tucked right above bottom controls */}
-      <div className="pointer-events-auto flex items-center justify-center gap-1.5 mb-0.5">
+      <div className="pointer-events-auto flex items-center justify-center gap-1.5 mb-0.5 [@media(max-height:460px)]:mb-0">
         <div
           className="flex items-center gap-0.5 rounded-lg p-0.5 border border-white/12"
           style={{ backgroundColor: 'rgba(10, 13, 20, 0.78)' }}
@@ -198,13 +198,13 @@ export function TouchControls({
               key={id}
               type="button"
               onClick={() => onChangeMode(id)}
-              className={`min-h-[34px] px-2.5 py-1 rounded-md text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
+              className={`min-h-[34px] [@media(max-height:460px)]:min-h-[28px] px-2.5 [@media(max-height:460px)]:px-2 py-1 [@media(max-height:460px)]:py-0.5 rounded-md text-[11px] [@media(max-height:460px)]:text-[10px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
                 touchMode === id
                   ? 'bg-amber-500 text-[#0b0e14]'
                   : 'text-white/70 hover:text-white'
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
+              <Icon className="w-3.5 h-3.5 [@media(max-height:460px)]:w-3 [@media(max-height:460px)]:h-3" />
               <span>{label}</span>
             </button>
           ))}
@@ -213,14 +213,14 @@ export function TouchControls({
         <button
           type="button"
           onClick={onToggleAutoGas}
-          className={`min-h-[38px] px-3 py-1 rounded-lg border text-[11px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
+          className={`min-h-[38px] [@media(max-height:460px)]:min-h-[32px] px-3 [@media(max-height:460px)]:px-2.5 py-1 [@media(max-height:460px)]:py-0.5 rounded-lg border text-[11px] [@media(max-height:460px)]:text-[10px] font-medium flex items-center gap-1 cursor-pointer transition-colors ${
             autoGas
               ? 'border-emerald-400/70 text-emerald-300'
               : 'border-white/12 text-white/70'
           }`}
           style={{ backgroundColor: autoGas ? 'rgba(16, 185, 129, 0.16)' : 'rgba(10, 13, 20, 0.78)' }}
         >
-          <Gauge className="w-3.5 h-3.5" />
+          <Gauge className="w-3.5 h-3.5 [@media(max-height:460px)]:w-3 [@media(max-height:460px)]:h-3" />
           <span>Auto Gas</span>
         </button>
       </div>
@@ -235,19 +235,19 @@ export function TouchControls({
                 label="Steer Left"
                 baseClass="border-white/20 text-white"
                 activeClass="border-amber-400 bg-amber-500/35 text-amber-200"
-                className="w-[68px] h-[68px] sm:w-[76px] sm:h-[76px]"
+                className="w-[68px] h-[68px] sm:w-[76px] sm:h-[76px] [@media(max-height:460px)]:w-[60px] [@media(max-height:460px)]:h-[60px]"
                 onActiveChange={(active) => onTouchInput({ left: active })}
               >
-                <ChevronLeft className="w-9 h-9" />
+                <ChevronLeft className="w-9 h-9 [@media(max-height:460px)]:w-7 [@media(max-height:460px)]:h-7" />
               </HoldButton>
               <HoldButton
                 label="Steer Right"
                 baseClass="border-white/20 text-white"
                 activeClass="border-amber-400 bg-amber-500/35 text-amber-200"
-                className="w-[68px] h-[68px] sm:w-[76px] sm:h-[76px]"
+                className="w-[68px] h-[68px] sm:w-[76px] sm:h-[76px] [@media(max-height:460px)]:w-[60px] [@media(max-height:460px)]:h-[60px]"
                 onActiveChange={(active) => onTouchInput({ right: active })}
               >
-                <ChevronRight className="w-9 h-9" />
+                <ChevronRight className="w-9 h-9 [@media(max-height:460px)]:w-7 [@media(max-height:460px)]:h-7" />
               </HoldButton>
             </>
           )}
@@ -255,7 +255,7 @@ export function TouchControls({
           {touchMode === 'slider' && (
             <div
               ref={sliderRef}
-              className="touch-pad relative w-[168px] sm:w-[208px] h-[66px] rounded-2xl border border-white/20 flex items-center justify-center px-3"
+              className="touch-pad relative w-[168px] sm:w-[208px] h-[66px] [@media(max-height:460px)]:w-[164px] [@media(max-height:460px)]:h-[56px] rounded-2xl border border-white/20 flex items-center justify-center px-3"
               style={{ backgroundColor: 'rgba(10, 13, 20, 0.78)' }}
               onPointerDown={(e) => {
                 e.preventDefault();
@@ -319,34 +319,34 @@ export function TouchControls({
         </div>
 
         {/* RIGHT THUMB: Nitro, Drift Handbrake, Brake/Reverse, Gas */}
-        <div className="pointer-events-auto flex items-end gap-2">
-          <div className="flex flex-col gap-2">
+        <div className="pointer-events-auto flex items-end gap-2 [@media(max-height:460px)]:gap-1.5">
+          <div className="flex flex-col gap-2 [@media(max-height:460px)]:gap-1.5">
             <HoldButton
               label="NITRO"
               baseClass="border-sky-400/40 text-sky-300"
               activeClass="border-sky-300 bg-sky-500/40 text-white"
-              className="w-[62px] h-[48px] sm:w-[68px] sm:h-[52px]"
+              className="w-[62px] h-[48px] sm:w-[68px] sm:h-[52px] [@media(max-height:460px)]:w-[56px] [@media(max-height:460px)]:h-[40px]"
               onActiveChange={(active) => onTouchInput({ nitro: active })}
             >
-              <Flame className="w-5 h-5" />
+              <Flame className="w-5 h-5 [@media(max-height:460px)]:w-4 [@media(max-height:460px)]:h-4" />
             </HoldButton>
             <HoldButton
               label="DRIFT"
               sublabel="E-BRK"
               baseClass="border-amber-500/45 text-amber-300"
               activeClass="border-amber-300 bg-amber-500/40 text-white"
-              className="w-[62px] h-[56px] sm:w-[68px] sm:h-[62px]"
+              className="w-[62px] h-[56px] sm:w-[68px] sm:h-[62px] [@media(max-height:460px)]:w-[56px] [@media(max-height:460px)]:h-[48px]"
               onActiveChange={(active) => onTouchInput({ handbrake: active })}
             />
           </div>
 
-          <div className="flex flex-col gap-2">
+          <div className="flex flex-col gap-2 [@media(max-height:460px)]:gap-1.5">
             <HoldButton
               label="BRK"
               sublabel="REV"
               baseClass="border-red-400/40 text-red-300"
               activeClass="border-red-300 bg-red-500/40 text-white"
-              className="w-[64px] h-[48px] sm:w-[70px] sm:h-[52px]"
+              className="w-[64px] h-[48px] sm:w-[70px] sm:h-[52px] [@media(max-height:460px)]:w-[58px] [@media(max-height:460px)]:h-[40px]"
               onActiveChange={(active) => onTouchInput({ brake: active })}
             />
             {!autoGas && (
@@ -354,7 +354,7 @@ export function TouchControls({
                 label="GAS"
                 baseClass="border-emerald-400/50 text-emerald-300"
                 activeClass="border-emerald-300 bg-emerald-500/45 text-white"
-                className="w-[64px] h-[72px] sm:w-[70px] sm:h-[80px]"
+                className="w-[64px] h-[72px] sm:w-[70px] sm:h-[80px] [@media(max-height:460px)]:w-[58px] [@media(max-height:460px)]:h-[60px]"
                 onActiveChange={(active) => onTouchInput({ throttle: active })}
               />
             )}

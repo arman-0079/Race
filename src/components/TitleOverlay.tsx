@@ -1,5 +1,5 @@
 import { memo } from 'react';
-import { Play, Sliders, SlidersHorizontal } from 'lucide-react';
+import { Maximize2, Minimize2, Play, Sliders, SlidersHorizontal } from 'lucide-react';
 import {
   CAR_SPECS,
   type CarId,
@@ -15,6 +15,7 @@ interface TitleOverlayProps {
   timeOfDay: TimeOfDay;
   weather: WeatherMode;
   graphicsQuality: GraphicsQuality;
+  isFullscreen: boolean;
   bestScoreFree: number;
   bestScoreAttack: number;
   bestScoreBattle: number;
@@ -26,6 +27,7 @@ interface TitleOverlayProps {
   onStart: () => void;
   onOpenGarage: () => void;
   onOpenSettings: () => void;
+  onToggleFullscreen: () => void;
 }
 
 export const TitleOverlay = memo(function TitleOverlay({
@@ -34,6 +36,7 @@ export const TitleOverlay = memo(function TitleOverlay({
   timeOfDay,
   weather,
   graphicsQuality,
+  isFullscreen,
   bestScoreFree,
   bestScoreAttack,
   bestScoreBattle,
@@ -45,6 +48,7 @@ export const TitleOverlay = memo(function TitleOverlay({
   onStart,
   onOpenGarage,
   onOpenSettings,
+  onToggleFullscreen,
 }: TitleOverlayProps) {
   const carList: CarId[] = ['rx7', 'r34', 'ae86'];
   const best =
@@ -72,10 +76,10 @@ export const TitleOverlay = memo(function TitleOverlay({
       />
 
       {/* Top row: minimal brand mark + atmosphere/weather/quality switches */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-2 sm:gap-3">
         <div className="pointer-events-auto max-w-xl">
-          <div className="flex items-center gap-3 mb-1.5">
-            <svg viewBox="0 0 280 68" className="h-11 sm:h-14 md:h-16 w-auto" aria-label="TOUGE">
+          <div className="flex items-center gap-3 mb-1.5 [@media(max-height:460px)]:mb-0.5">
+            <svg viewBox="0 0 280 68" className="h-11 sm:h-14 md:h-16 [@media(max-height:460px)]:h-9 w-auto" aria-label="TOUGE">
               <defs>
                 <linearGradient id="tougeGrad" x1="0" y1="0" x2="1" y2="1">
                   <stop offset="0%" stopColor="#ffffff" />
@@ -99,7 +103,7 @@ export const TitleOverlay = memo(function TitleOverlay({
               <line x1="38" y1="61" x2="262" y2="61" stroke="#f59e0b" strokeWidth="2.5" />
             </svg>
           </div>
-          <p className="text-xs sm:text-sm text-white/75 tracking-wide pl-1">
+          <p className="text-xs sm:text-sm [@media(max-height:460px)]:text-[10px] text-white/75 tracking-wide pl-1">
             Hakone Mountain Pass · {CAR_SPECS[selectedCar].chassisCode}
           </p>
         </div>
@@ -172,17 +176,28 @@ export const TitleOverlay = memo(function TitleOverlay({
               >
                 <SlidersHorizontal className="w-3.5 h-3.5" />
               </button>
+              <button
+                type="button"
+                onClick={onToggleFullscreen}
+                title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Landscape'}
+                aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen Landscape'}
+                className={`min-h-[30px] w-[30px] flex items-center justify-center rounded-md transition-colors cursor-pointer ${
+                  isFullscreen ? 'text-amber-300 bg-white/10' : 'text-white/75 hover:text-white hover:bg-white/10'
+                }`}
+              >
+                {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+              </button>
             </div>
           </div>
         </div>
       </div>
 
       {/* Bottom area: car/mode selector + single dominant CTA + flat control hint */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 sm:gap-6 mt-4">
-        <div className="pointer-events-auto flex flex-col gap-3 sm:gap-4 max-w-xl w-full">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 sm:gap-6 [@media(max-height:460px)]:gap-2 mt-4 [@media(max-height:460px)]:mt-1.5">
+        <div className="pointer-events-auto flex flex-col gap-3 sm:gap-4 [@media(max-height:460px)]:gap-2 max-w-xl w-full">
           {/* Car Selector */}
           <div>
-            <div className="text-xs text-white/55 mb-1.5 sm:mb-2 tracking-wide">
+            <div className="text-xs [@media(max-height:460px)]:hidden text-white/55 mb-1.5 sm:mb-2 tracking-wide">
               Select Machine · All Unlocked
             </div>
             <div className="grid grid-cols-3 gap-1.5 sm:gap-2">
@@ -275,13 +290,13 @@ export const TitleOverlay = memo(function TitleOverlay({
 
         {/* Single flat control hint line */}
         <div
-          className="hidden md:block px-4 py-2 rounded-lg border border-white/10 text-xs text-white/75 tracking-wide whitespace-nowrap self-end"
+          className="hidden md:block [@media(max-height:460px)]:hidden px-4 py-2 rounded-lg border border-white/10 text-xs text-white/75 tracking-wide whitespace-nowrap self-end"
           style={{ backgroundColor: 'rgba(10, 13, 20, 0.72)' }}
         >
           WASD · Space Drift · Shift Nitro · P Photo · N Music
         </div>
-        <div className="md:hidden text-[11px] text-white/60">
-          Multi-touch arrows, analog slider, tilt & Bluetooth gamepad supported.
+        <div className="md:hidden [@media(max-height:460px)]:hidden text-[11px] text-white/60">
+          Multi-touch arrows, analog slider, tilt &amp; Bluetooth gamepad supported.
         </div>
       </div>
     </div>

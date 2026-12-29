@@ -21,6 +21,7 @@ import {
   getParticleScale,
   getShadowMapSize,
   getViewDistanceParams,
+  isMobileGraphicsTarget,
   loadGraphicsSettings,
   saveGraphicsSettings,
   type GraphicsSettings,
@@ -314,7 +315,9 @@ export class GameEngine {
   private currentBloomStrength = 0.44;
   private currentNitroSurge = 0;
   private isSoftwareGl: boolean;
+  private isMobile: boolean = isMobileGraphicsTarget();
   private maxAnisotropy: number;
+  private resizeTimers: number[] = [];
 
   private carId: CarId = 'rx7';
   private rivalCarId: CarId = 'r34';
@@ -460,18 +463,18 @@ export class GameEngine {
     })();
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && !this.isMobile,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.12;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+    const initMaxDpr = this.isMobile ? 1.25 : 2;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, initMaxDpr));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
-    const w = Math.max(1, container.clientWidth);
-    const h = Math.max(1, container.clientHeight);
+    const { w, h } = this.getViewportSize();
     this.renderer.setSize(w, h);
     container.appendChild(this.renderer.domElement);
 
@@ -687,6 +690,10 @@ export class GameEngine {
 
     // Bind listeners
     window.addEventListener('resize', this.handleResize);
+    window.addEventListener('orientationchange', this.handleOrientationResize);
+    document.addEventListener('fullscreenchange', this.handleOrientationResize);
+    document.addEventListener('webkitfullscreenchange', this.handleOrientationResize);
+    window.visualViewport?.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleKeyDown, { passive: false });
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleBlur);
@@ -696,6 +703,26 @@ export class GameEngine {
     this.scheduleTick();
   }
 
+  private getViewportSize(): { w: number; h: number } {
+    const cw = this.container.clientWidth;
+    const ch = this.container.clientHeight;
+    const vw = window.visualViewport?.width ?? window.innerWidth;
+    const vh = window.visualViewport?.height ?? window.innerHeight;
+    return {
+      w: Math.max(1, Math.round(cw || vw)),
+      h: Math.max(1, Math.round(ch || vh)),
+    };
+  }
+
+  private handleOrientationResize = () => {
+    this.handleResize();
+    for (const id of this.resizeTimers) window.clearTimeout(id);
+    this.resizeTimers = [
+      window.setTimeout(this.handleResize, 120),
+      window.setTimeout(this.handleResize, 320),
+    ];
+  };
+
   private handleContextLost = (e: Event) => {
     e.preventDefault();
     this.onContextLost?.();
@@ -703,8 +730,7 @@ export class GameEngine {
 
   private handleResize = () => {
     if (this.disposed) return;
-    const w = Math.max(1, this.container.clientWidth);
-    const h = Math.max(1, this.container.clientHeight);
+    const { w, h } = this.getViewportSize();
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
@@ -1071,8 +1097,9 @@ export class GameEngine {
       this.bloomPass.enabled = gs.postProcessing === 'full';
     }
 
-    // Update texture anisotropy tier safely (never freezes main thread)
-    const targetAniso = gs.textureQuality === 'low' ? 1 : gs.textureQuality === 'medium' ? Math.min(4, this.maxAnisotropy) : this.maxAnisotropy;
+    // Update texture anisotropy tier safely (cap at 4x on mobile GPUs)
+    const anisoCap = this.isMobile ? Math.min(4, this.maxAnisotropy) : this.maxAnisotropy;
+    const targetAniso = gs.textureQuality === 'low' ? 1 : gs.textureQuality === 'medium' ? Math.min(4, anisoCap) : anisoCap;
     if (this.textures.asphaltMap.anisotropy !== targetAniso) {
       this.textures.asphaltMap.anisotropy = targetAniso;
       this.textures.asphaltNormal.anisotropy = targetAniso;
@@ -1096,12 +1123,16 @@ export class GameEngine {
     }
 
     const dpr = window.devicePixelRatio || 1;
+    const maxDpr = this.isMobile ? 1.25 : 2.0;
     const activeScale = gs.autoAdapt ? this.adaptiveController.dynamicScale : gs.resolutionScale;
-    const effectivePR = Math.min(2.0, Math.max(0.5, dpr * activeScale));
+    const effectivePR = Math.min(maxDpr, Math.max(0.5, dpr * activeScale));
     this.renderer.setPixelRatio(effectivePR);
     this.effects.setPixelRatio(effectivePR);
 
-    const targetShadowSize = getShadowMapSize(gs.shadowQuality, this.renderer.capabilities.maxTextureSize);
+    const shadowTexCap = this.isMobile
+      ? Math.min(1024, this.renderer.capabilities.maxTextureSize)
+      : this.renderer.capabilities.maxTextureSize;
+    const targetShadowSize = getShadowMapSize(gs.shadowQuality, shadowTexCap);
     if (targetShadowSize <= 0) {
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
@@ -1117,8 +1148,7 @@ export class GameEngine {
       }
     }
 
-    const w = Math.max(1, this.container.clientWidth);
-    const h = Math.max(1, this.container.clientHeight);
+    const { w, h } = this.getViewportSize();
     this.renderer.setSize(w, h);
     if (this.composer && this.bloomPass) {
       this.composer.setPixelRatio(effectivePR);
@@ -1625,7 +1655,8 @@ export class GameEngine {
     const adapt = this.adaptiveController.recordFrame(
       rawDt,
       this.graphicsSettings.autoAdapt && !this.isSoftwareGl && this.phase === 'playing',
-      this.graphicsSettings.resolutionScale
+      this.graphicsSettings.resolutionScale,
+      this.isMobile
     );
     if (adapt.changed) {
       this.applyQualityPreset();
@@ -1659,15 +1690,16 @@ export class GameEngine {
       this.lakeProjScreenMatrix.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
       this.lakeFrustum.setFromProjectionMatrix(this.lakeProjScreenMatrix);
       const lakeVisible = this.lakeFrustum.intersectsSphere(this.lakeBoundSphere);
-      if (lakeVisible) {
+      if (lakeVisible && (!this.isMobile || this.reflFrameCounter % 2 === 0)) {
         this.lakeReflector.render(this.renderer, this.scene, this.camera, this.elapsedTime, this.reflectorHideList);
-      } else {
+      } else if (!lakeVisible) {
         this.lakeReflector.tickFallback(this.elapsedTime);
       }
 
       const wantPuddles =
         (reflTier === 'high' || reflTier === 'ultra') &&
         reflectSkip === 0 &&
+        !this.isMobile &&
         (wp.wetness > 0.45 || this.timeOfDay !== 'dawn') &&
         (this.cameraMode !== 'hood' || this.phase === 'title' || this.isGaragePreview || this.photoMode);
       const puddleInterval = reflTier === 'ultra' ? 1 : 2;
@@ -1678,16 +1710,17 @@ export class GameEngine {
       }
     }
 
-    // Staggered real-time CubeCamera capture around hero car (high/ultra hardware GL only)
+    // Staggered real-time CubeCamera capture around hero car (high/ultra hardware GL; desktop or ultra-only mobile)
     if (
       this.cubeCamera &&
       this.cubeRT &&
       !this.isSoftwareGl &&
       (reflTier === 'high' || reflTier === 'ultra') &&
+      (!this.isMobile || reflTier === 'ultra') &&
       reflectSkip === 0
     ) {
       const interval = reflTier === 'ultra'
-        ? (this.phase === 'title' || this.isGaragePreview || this.photoMode ? 2 : 4)
+        ? (this.isMobile ? 10 : this.phase === 'title' || this.isGaragePreview || this.photoMode ? 2 : 4)
         : (this.phase === 'title' || this.isGaragePreview || this.photoMode ? 4 : 8);
       if (this.cubeFrameCounter % interval === 0) {
         this.cubeCamera.position.set(this.state.position.x, this.state.position.y + 1.15, this.state.position.z);
@@ -1950,7 +1983,13 @@ export class GameEngine {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     window.clearTimeout(this.frameId);
+    for (const id of this.resizeTimers) window.clearTimeout(id);
+    this.resizeTimers = [];
     window.removeEventListener('resize', this.handleResize);
+    window.removeEventListener('orientationchange', this.handleOrientationResize);
+    document.removeEventListener('fullscreenchange', this.handleOrientationResize);
+    document.removeEventListener('webkitfullscreenchange', this.handleOrientationResize);
+    window.visualViewport?.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleBlur);
