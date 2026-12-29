@@ -4,8 +4,12 @@ import { createBodyFinishPBRMaps, createBodyLiveryTexture, getFinishMaterialProp
 import { CAR_SPECS, type CarId, type CarSpec, type TuningConfig, type WheelStyle } from './types';
 import { createCarVolumetricLights } from './volumetrics';
 import {
+  attachCarLacquerShader,
+  buildGroovedTireGeometry,
+  getSculptedCarGeos,
+} from './carSculpt';
+import {
   buildAe86LowerTrim,
-  buildAeroMirrorCap,
   buildAirfoilWingBlade,
   buildBrakeCaliper,
   buildBucketSeatShell,
@@ -20,32 +24,23 @@ import {
   buildDashCowl,
   buildDiffuserStrake,
   buildDivePlaneCanard,
-  buildDoorShutlines,
   buildFenderSharkGill,
   buildFrontGrilleFrame,
   buildHeadlightDrlTube,
   buildHoodScoop,
   buildIntercoolerCore,
   buildLouveredHoodVent,
-  buildMirrorStalk,
-  buildOverfenderRivets,
   buildRearCornerSpat,
   buildRearReflectorBlade,
-  buildSculptedBodyShell,
   buildSculptedDiffuser,
   buildSculptedDucktail,
-  buildSculptedFenderFlares,
-  buildSculptedGreenhouse,
   buildSculptedHoodPanel,
-  buildSculptedRoofPanel,
   buildSculptedSideSkirt,
   buildSideBrakeDuct,
   buildSweptHeadlightHousing,
   buildSweptHeadlightLens,
-  buildWindowTrimFrame,
   buildWingEndplate,
   buildWingPylon,
-  sampleBodyTopY,
   samplePlanformZOffset,
 } from './carGeometry';
 
@@ -95,6 +90,7 @@ export interface CarRig {
     chassisVib?: number,
     wheelSpinDeltas?: readonly [number, number, number, number]
   ) => void;
+  setWetness: (wetness: number) => void;
   setLodDistance: (distMeters: number) => void;
   dispose: () => void;
 }
@@ -185,28 +181,9 @@ function makeWheelSpokes(
   return g;
 }
 
-/** Builds a realistic rounded low-profile performance tire with sidewall bulge & rim-protector bead lip */
+/** High-detail performance tire geometry with real circumferential tread grooves (delegates to carSculpt) */
 function buildTireGeometry(radius: number, width = 0.285): THREE.LatheGeometry {
-  const hw = width * 0.5;
-  const rInner = radius * 0.70;
-  const rRimLip = radius * 0.735;
-  const rShoulder = radius * 0.968;
-  const pts: THREE.Vector2[] = [
-    new THREE.Vector2(rInner, -hw * 0.88),
-    new THREE.Vector2(rRimLip, -hw * 0.96),
-    new THREE.Vector2(radius * 0.86, -hw * 1.04),
-    new THREE.Vector2(rShoulder, -hw * 0.92),
-    new THREE.Vector2(radius, -hw * 0.74),
-    new THREE.Vector2(radius, hw * 0.74),
-    new THREE.Vector2(rShoulder, hw * 0.92),
-    new THREE.Vector2(radius * 0.86, hw * 1.04),
-    new THREE.Vector2(rRimLip, hw * 0.96),
-    new THREE.Vector2(rInner, hw * 0.88),
-  ];
-  const geo = new THREE.LatheGeometry(pts, 48);
-  geo.rotateZ(Math.PI / 2);
-  geo.computeVertexNormals();
-  return geo;
+  return buildGroovedTireGeometry(radius, width);
 }
 
 export function createCarModel(
@@ -235,10 +212,11 @@ export function createCarModel(
     metalness: 0.76,
     roughness: 0.2,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.045,
-    clearcoatNormalScale: new THREE.Vector2(0.14, 0.14),
-    envMapIntensity: 1.65,
+    clearcoatRoughness: 0.032,
+    clearcoatNormalScale: new THREE.Vector2(0.12, 0.12),
+    envMapIntensity: 1.75,
   });
+  attachCarLacquerShader(bodyMaterial);
   const carbonMat = new THREE.MeshPhysicalMaterial({
     map: textures.carbonMap,
     normalMap: textures.carbonNormal,
@@ -421,65 +399,35 @@ export function createCarModel(
   const frontZ = -spec.wheelBase * 0.5;
   const rearZ = spec.wheelBase * 0.5;
 
-  // --- 1. SCULPTED PARAMETRIC JDM COUPE BODY SHELL ---
-  const mainBodyGeo = buildSculptedBodyShell(carId, spec, wheelRadius);
-  const mainBody = new THREE.Mesh(mainBodyGeo, bodyMaterial);
+  // --- 1. CONTINUOUS SDF-SCULPTED JDM MONOCOQUE BODY, GLASS, INNER TUB & PROJECTED SEAMS ---
+  const highDetail = !isSoftwareGl;
+  const sculptedPack = getSculptedCarGeos(carId, spec, highDetail);
+
+  const mainBody = new THREE.Mesh(sculptedPack.bodyGeo, bodyMaterial);
   mainBody.castShadow = true;
   mainBody.receiveShadow = true;
   bodyGroup.add(mainBody);
-  disposables.push(mainBodyGeo);
 
-  // Sculpted widebody overfender arches (all 4 corners merged into 1 draw call!)
-  const flaresGeo = buildSculptedFenderFlares(carId, spec, wheelRadius);
-  const flaresMesh = new THREE.Mesh(flaresGeo, bodyMaterial);
-  flaresMesh.castShadow = true;
-  flaresMesh.receiveShadow = true;
-  bodyGroup.add(flaresMesh);
-  const rivetsGeo = buildOverfenderRivets(carId, spec, wheelRadius);
-  const rivetsMesh = new THREE.Mesh(rivetsGeo, chromeMat);
-  detailGroup.add(rivetsMesh);
-  disposables.push(flaresGeo, rivetsGeo);
+  // Dark inner chassis tub sits 4.8cm inside bodywork so every carved grille, duct, vent, arch & seam has real depth
+  const innerTub = new THREE.Mesh(sculptedPack.innerTubGeo, trimBlackMat);
+  innerTub.castShadow = true;
+  innerTub.receiveShadow = true;
+  bodyGroup.add(innerTub);
 
-  // Dark inner wheel-well liners behind wheels
-  const wellGeo = new THREE.CylinderGeometry(wheelRadius + 0.062, wheelRadius + 0.062, 0.34, 20);
-  wellGeo.rotateZ(Math.PI / 2);
-  disposables.push(wellGeo);
-  for (const wz of [frontZ, rearZ]) {
-    for (const side of [-1, 1] as const) {
-      const well = new THREE.Mesh(wellGeo, trimBlackMat);
-      well.position.set(side * (spec.width * 0.5 - 0.23), wheelRadius + 0.025, wz);
-      bodyGroup.add(well);
-    }
-  }
-
-  // Sculpted curved wrap-around glass canopy + double-bubble roof + curved A/B/C pillars
-  const greenhouseGeo = buildSculptedGreenhouse(carId, spec);
-  const greenhouseMesh = new THREE.Mesh(greenhouseGeo, glassMat);
+  // Recessed tinted glass cabin nestled inside the carved painted pillar frames
+  const greenhouseMesh = new THREE.Mesh(sculptedPack.glassGeo, glassMat);
   greenhouseMesh.renderOrder = 2;
   bodyGroup.add(greenhouseMesh);
 
-  const roofGeo = buildSculptedRoofPanel(carId, spec);
-  const roofMesh = new THREE.Mesh(roofGeo, bodyMaterial);
-  roofMesh.castShadow = true;
-  roofMesh.receiveShadow = true;
-  bodyGroup.add(roofMesh);
-
-  const pillarsGeo = buildCurvedPillars(carId, spec);
-  const pillarsMesh = new THREE.Mesh(pillarsGeo, glossBlackMat);
-  pillarsMesh.castShadow = true;
-  bodyGroup.add(pillarsMesh);
-
-  const windowTrimGeo = buildWindowTrimFrame(carId, spec);
-  const windowTrimMesh = new THREE.Mesh(windowTrimGeo, glossBlackMat);
-  bodyGroup.add(windowTrimMesh);
+  // Newton-projected panel shutline seams hugging the exact SDF bodywork surface
+  const shutlinesMesh = new THREE.Mesh(sculptedPack.seamGeo, trimBlackMat);
+  detailGroup.add(shutlinesMesh);
 
   // Subtle shark-fin roof antenna
   const sharkFin = new THREE.Mesh(new THREE.ConeGeometry(0.032, 0.12, 4), glossBlackMat);
   sharkFin.scale.set(0.45, 1, 1.9);
-  sharkFin.position.set(0, (carId === 'rx7' ? 1.245 : 1.345), (carId === 'rx7' ? 0.44 : 0.58));
+  sharkFin.position.set(0, (carId === 'rx7' ? 1.24 : carId === 'r34' ? 1.33 : 1.29), (carId === 'rx7' ? 0.56 : 0.66));
   bodyGroup.add(sharkFin);
-
-  disposables.push(greenhouseGeo, roofGeo, pillarsGeo, windowTrimGeo);
 
   // --- 2. DETAILED RHD JAPANESE INTERIOR COCKPIT (in detailGroup for distance LOD) ---
   const floorTub = new THREE.Mesh(new THREE.BoxGeometry(spec.width - 0.62, 0.09, 1.8), trimBlackMat);
@@ -579,30 +527,22 @@ export function createCarModel(
   strutBrace.position.set(0, 0.82, rearZ - 0.1);
   detailGroup.add(strutBrace);
 
-  // Dual curved aero windshield wipers & contoured flush door handles + fuel filler cap
+  // Dual curved aero windshield wipers & SDF-projected contoured flush door handles
   const wiperGeo = buildCurvedWiperBlade();
   const handleGeo = buildCurvedDoorHandle();
-  const shutlinesGeo = buildDoorShutlines(carId, spec);
-  disposables.push(wiperGeo, handleGeo, shutlinesGeo);
+  disposables.push(wiperGeo, handleGeo);
   for (const ox of [-0.26, 0.14]) {
     const wiper = new THREE.Mesh(wiperGeo, trimBlackMat);
-    wiper.position.set(ox, sampleBodyTopY(carId, spec, ox, -0.88) + 0.025, -0.86);
+    wiper.position.set(ox, sculptedPack.bodySurfaceY(ox, -0.88) + 0.022, -0.86);
     wiper.rotation.y = 0.08;
     detailGroup.add(wiper);
   }
   for (const side of [-1, 1] as const) {
+    const hPt = sculptedPack.projectToSurface(side * 1.05, 0.72, 0.24);
     const doorHandle = new THREE.Mesh(handleGeo, glossBlackMat);
-    doorHandle.position.set(side * (spec.width * 0.5 - 0.042), 0.71, 0.26);
+    doorHandle.position.set(hPt.x + side * 0.008, hPt.y, hPt.z);
     detailGroup.add(doorHandle);
   }
-  const fuelCap = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.014, 20), glossBlackMat);
-  fuelCap.rotation.z = Math.PI / 2;
-  fuelCap.position.set(-(spec.width * 0.5 - 0.04), 0.74, 1.02);
-  detailGroup.add(fuelCap);
-
-  // Contoured recessed door panel shutlines hugging the car flanks (1 merged draw call)
-  const shutlinesMesh = new THREE.Mesh(shutlinesGeo, trimBlackMat);
-  detailGroup.add(shutlinesMesh);
 
   // --- 3. SCULPTED SIDE SKIRTS & AERO WINGLETS ---
   const sharkGillGeo = buildFenderSharkGill();
@@ -709,21 +649,22 @@ export function createCarModel(
     bodyGroup.add(ref);
   }
 
-  // --- 6. SLEEK TEARDROP AERO SIDE MIRRORS (twin-strut Ganador stalks) ---
+  // --- 6. SEAMLESS SDF-SCULPTED TEARDROP AERO SIDE MIRRORS ---
+  const mirrorBaseY = carId === 'rx7' ? 0.84 : carId === 'r34' ? 0.90 : 0.86;
   for (const side of [-1, 1] as const) {
+    const mAnchor = sculptedPack.projectToSurface(side * 0.96, mirrorBaseY, -0.58);
     const mirrorGroup = new THREE.Group();
-    const stalkGeo = buildMirrorStalk(side);
-    const stalk = new THREE.Mesh(stalkGeo, glossBlackMat);
-    const capGeo = buildAeroMirrorCap(side);
-    const cap = new THREE.Mesh(capGeo, bodyMaterial);
-    cap.position.set(side * 0.078, 0.04, 0.01);
-    cap.castShadow = true;
-    const mGlass = new THREE.Mesh(new THREE.PlaneGeometry(0.135, 0.056), chromeMat);
-    mGlass.position.set(side * 0.078, 0.04, 0.074);
-    mirrorGroup.add(stalk, cap, mGlass);
-    mirrorGroup.position.set(side * (spec.width * 0.43), (carId === 'rx7' ? 0.85 : 0.91), -0.58);
+    const mirrorMesh = new THREE.Mesh(
+      side === -1 ? sculptedPack.mirrorLGeo : sculptedPack.mirrorRGeo,
+      bodyMaterial
+    );
+    mirrorMesh.castShadow = true;
+    mirrorMesh.receiveShadow = true;
+    const mGlass = new THREE.Mesh(new THREE.PlaneGeometry(0.125, 0.054), chromeMat);
+    mGlass.position.set(side * 0.105, mirrorBaseY + 0.036, 0.068);
+    mirrorGroup.add(mirrorMesh, mGlass);
+    mirrorGroup.position.set(mAnchor.x - side * 0.025, mAnchor.y - mirrorBaseY, mAnchor.z);
     bodyGroup.add(mirrorGroup);
-    disposables.push(stalkGeo, capGeo);
   }
 
   // --- 7. SWEPT MULTI-LAYER LED PROJECTOR HEADLIGHTS ---
@@ -876,6 +817,17 @@ export function createCarModel(
   // A. HOODS (stock / curved carbon / vented carbon with dual heat extractors + scoop)
   const hoodStock = new THREE.Group();
   const hoodGeo = buildSculptedHoodPanel(carId, spec);
+  // Snap carbon hood overlay verts cleanly 1.0cm proud of the SDF hood surface (zero gap, zero Z-fight)
+  {
+    const hp = hoodGeo.attributes.position;
+    for (let i = 0; i < hp.count; i++) {
+      const hx = hp.getX(i);
+      const hz = hp.getZ(i);
+      hp.setY(i, sculptedPack.bodySurfaceY(hx, hz) + 0.011);
+    }
+    hp.needsUpdate = true;
+    hoodGeo.computeVertexNormals();
+  }
   const hoodCarbon = new THREE.Group();
   const hoodCarbonMesh = new THREE.Mesh(hoodGeo, carbonMat);
   hoodCarbonMesh.castShadow = true;
@@ -889,7 +841,7 @@ export function createCarModel(
   for (const side of [-1, 1] as const) {
     const vx = side * (spec.width * 0.16);
     const vz = -halfL + 0.72;
-    const vy = sampleBodyTopY(carId, spec, vx, vz) + 0.022;
+    const vy = sculptedPack.bodySurfaceY(vx, vz) + 0.022;
     const vent = new THREE.Mesh(hoodVentGeo, glossBlackMat);
     vent.position.set(vx, vy, vz);
     vent.rotation.x = 0.22;
@@ -897,7 +849,7 @@ export function createCarModel(
     hoodVented.add(vent);
   }
   const scZ = -halfL + 0.94;
-  const scY = sampleBodyTopY(carId, spec, 0, scZ) + 0.004;
+  const scY = sculptedPack.bodySurfaceY(0, scZ) + 0.010;
   const scoopGeo = buildHoodScoop();
   const scoop = new THREE.Mesh(scoopGeo, carbonMat);
   scoop.position.set(0, scY, scZ);
@@ -911,14 +863,14 @@ export function createCarModel(
   disposables.push(hoodGeo, scoopGeo);
 
   // B. WINGS (stock / sculpted ducktail / airfoil swan-neck GT wing)
-  const wingBaseY = sampleBodyTopY(carId, spec, 0, halfL - 0.34);
+  const wingBaseY = sculptedPack.bodySurfaceY(0, halfL - 0.34);
   const wingZ = halfL - 0.34;
 
   const wingStock = new THREE.Group();
   const wingDucktail = new THREE.Group();
   const duckGeo = buildSculptedDucktail(spec);
+  duckGeo.translate(0, wingBaseY - 0.01, wingZ - 0.04);
   const duckMesh = new THREE.Mesh(duckGeo, bodyMaterial);
-  duckMesh.position.set(0, wingBaseY - 0.01, wingZ - 0.04);
   duckMesh.castShadow = true;
   wingDucktail.add(duckMesh);
 
@@ -1272,8 +1224,9 @@ export function createCarModel(
     spec,
     applyTuning,
     setLights: (braking, reversing, nightMode) => {
-      brakeLightMat.emissiveIntensity = braking ? 4.2 : (0.95 + nightMode * 1.15);
-      reverseLightMat.emissiveIntensity = reversing ? 3.2 : 0;
+      // Disciplined calm rear LED lamp glow (#86) that intensifies cleanly on braking
+      brakeLightMat.emissiveIntensity = braking ? 3.4 : (0.68 + nightMode * 0.72);
+      reverseLightMat.emissiveIntensity = reversing ? 2.8 : 0;
       headlightMat.emissiveIntensity = 1.65 + nightMode * 2.25;
       if (!isSoftwareGl) {
         headlightSpotL.intensity = 10 + nightMode * 36;
@@ -1320,6 +1273,11 @@ export function createCarModel(
         w.spinner.rotation.x -= wheelSpinDeltas ? wheelSpinDeltas[i] : spinDelta;
       }
     },
+    setWetness: (wetness) => {
+      if (bodyMaterial.userData.uCarWetness) {
+        bodyMaterial.userData.uCarWetness.value = Math.min(1, Math.max(0, wetness));
+      }
+    },
     setLodDistance: (distMeters) => {
       // Keep full cockpit/fine details visible at close, garage, photo & chase ranges; cull at far mountain distance
       detailGroup.visible = distMeters < 58;
@@ -1334,7 +1292,7 @@ export function createCarModel(
       root.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh) {
           const g = (obj as THREE.Mesh).geometry;
-          if (g && !disposedGeos.has(g)) {
+          if (g && !g.userData?.cached && !disposedGeos.has(g)) {
             disposedGeos.add(g);
             g.dispose();
           }

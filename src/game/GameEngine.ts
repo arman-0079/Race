@@ -1400,7 +1400,10 @@ export class GameEngine {
     this.skyDome.uniforms.uNightFactor.value = p.nightFactor;
     this.skyDome.uniforms.uCloudCover.value = Math.min(1, 0.28 + wp.mistFactor * 0.45 + wp.rainIntensity * 0.42);
     this.track.setSunDir(this._sunDirTmp);
+    const carWet = Math.max(tod === 'midnight' ? 0.42 : tod === 'dusk' ? 0.28 : 0.12, wp.wetness);
     this.track.setWetness(Math.max(tod === 'midnight' ? 0.62 : tod === 'dusk' ? 0.42 : 0.16, wp.wetness));
+    this.carRig.setWetness(carWet);
+    this.rivalAI.rig.setWetness(carWet);
     if (this.scene.fog instanceof THREE.FogExp2) {
       const vd = getViewDistanceParams(this.graphicsSettings.viewDistance);
       this.scene.fog.color.setHex(p.fogColor).lerp(new THREE.Color(0x283344), wp.mistFactor * 0.35);
