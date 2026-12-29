@@ -1637,3 +1637,299 @@ export function buildAe86LowerTrim(spec: CarSpec): THREE.BufferGeometry {
   for (const g of parts) g.dispose();
   return merged;
 }
+
+/** Builds a contoured racing bucket seat headrest with dual harness pass-through bezels */
+export function buildSculptedHeadrest(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.11, 0);
+  shape.lineTo(0.11, 0);
+  shape.quadraticCurveTo(0.14, 0.08, 0.095, 0.145);
+  shape.quadraticCurveTo(0, 0.17, -0.095, 0.145);
+  shape.quadraticCurveTo(-0.14, 0.08, -0.11, 0);
+  shape.closePath();
+
+  // Dual sculpted shoulder harness slots
+  for (const s of [-1, 1] as const) {
+    const hole = new THREE.Path();
+    const cx = s * 0.056;
+    hole.moveTo(cx - 0.022, 0.028);
+    hole.lineTo(cx + 0.022, 0.028);
+    hole.lineTo(cx + 0.02, 0.064);
+    hole.lineTo(cx - 0.02, 0.064);
+    hole.closePath();
+    shape.holes.push(hole);
+  }
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.068,
+    bevelEnabled: true,
+    bevelThickness: 0.018,
+    bevelSize: 0.012,
+    bevelSegments: 2,
+  });
+  geo.translate(0, 0, -0.034);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Builds a sculpted inner door card panel with armrest grab handle and lower speaker ring */
+export function buildDoorCard(side: -1 | 1): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const panel = new THREE.BoxGeometry(0.045, 0.34, 1.04);
+  parts.push(panel);
+
+  // Molded angled armrest shelf projecting inward toward cabin
+  const armrest = new THREE.BoxGeometry(0.095, 0.045, 0.56);
+  armrest.translate(-side * 0.04, -0.04, 0.02);
+  parts.push(armrest);
+
+  // Lower door speaker grille ring
+  const spk = new THREE.CylinderGeometry(0.068, 0.072, 0.022, 16);
+  spk.rotateZ(Math.PI / 2);
+  spk.translate(-side * 0.028, -0.095, -0.34);
+  parts.push(spk);
+
+  const merged = safeMerge(parts);
+  for (const g of parts) g.dispose();
+  return merged;
+}
+
+/** Builds a classic JDM dashboard 3-pod auxiliary gauge housing (boost / oil / water temp) */
+export function buildTripleGaugePod(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const base = new THREE.BoxGeometry(0.28, 0.024, 0.095);
+  parts.push(base);
+  for (let i = -1; i <= 1; i++) {
+    const pod = new THREE.CylinderGeometry(0.034, 0.038, 0.068, 16);
+    pod.rotateX(Math.PI / 2);
+    pod.translate(i * 0.088, 0.036, 0);
+    parts.push(pod);
+  }
+  const merged = safeMerge(parts);
+  for (const g of parts) g.dispose();
+  return merged;
+}
+
+/** Builds a curved windshield-mounted interior rear-view mirror & stalk */
+export function buildRearViewMirror(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const stalk = new THREE.CylinderGeometry(0.008, 0.011, 0.085, 8);
+  stalk.rotateX(0.32);
+  stalk.translate(0, 0.038, -0.015);
+  parts.push(stalk);
+
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.095, -0.024);
+  shape.lineTo(0.095, -0.024);
+  shape.quadraticCurveTo(0.105, 0, 0.092, 0.026);
+  shape.lineTo(-0.092, 0.026);
+  shape.quadraticCurveTo(-0.105, 0, -0.095, -0.024);
+  const body = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.028,
+    bevelEnabled: true,
+    bevelThickness: 0.006,
+    bevelSize: 0.005,
+    bevelSegments: 2,
+  });
+  body.translate(0, 0, -0.014);
+  parts.push(body);
+
+  const merged = safeMerge(parts);
+  for (const g of parts) g.dispose();
+  return merged;
+}
+
+/** Builds merged 2-piece forged motorsport rim-lip perimeter bolts (1 draw call per wheel!) */
+export function buildWheelLipRivets(radius: number, count = 20): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const rivet = new THREE.CylinderGeometry(0.0058, 0.0058, 0.016, 6);
+  rivet.rotateZ(Math.PI / 2);
+  const rPos = radius * 0.688;
+  for (let i = 0; i < count; i++) {
+    const a = (i / count) * Math.PI * 2;
+    const g = rivet.clone();
+    g.translate(0, Math.cos(a) * rPos, Math.sin(a) * rPos);
+    parts.push(g);
+  }
+  rivet.dispose();
+  const merged = safeMerge(parts);
+  for (const g of parts) g.dispose();
+  return merged;
+}
+
+/** Builds a stepped anodized aluminum center brake rotor hat */
+export function buildRotorHatGeometry(radius: number): THREE.BufferGeometry {
+  const rOut = radius * 0.34;
+  const rInner = radius * 0.25;
+  const pts: THREE.Vector2[] = [
+    new THREE.Vector2(0.01, -0.032),
+    new THREE.Vector2(rOut, -0.032),
+    new THREE.Vector2(rOut, -0.018),
+    new THREE.Vector2(rInner, 0.018),
+    new THREE.Vector2(rInner, 0.042),
+    new THREE.Vector2(0.01, 0.042),
+  ];
+  const geo = new THREE.LatheGeometry(pts, 28);
+  geo.rotateZ(Math.PI / 2);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Builds a sculpted 6-piston monoblock curved brake caliper with twin outer bridge ribs */
+export function buildDetailedCaliper(radius: number): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const base = buildBrakeCaliper(radius);
+  parts.push(base);
+
+  const rMid = radius * 0.525;
+  for (const ang of [-0.34, 0, 0.34]) {
+    const pistonBoss = new THREE.CylinderGeometry(0.022, 0.024, 0.118, 10);
+    pistonBoss.rotateZ(Math.PI / 2);
+    pistonBoss.translate(0, Math.sin(ang) * rMid, Math.cos(ang) * rMid);
+    parts.push(pistonBoss);
+  }
+  const merged = safeMerge(parts);
+  for (const g of parts) g.dispose();
+  return merged;
+}
+
+/** Builds upper/lower suspension control arms + coilover shock damper tube behind the rotor */
+export function buildSuspensionStrut(radius: number, side: -1 | 1): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  // Vertical coilover shock strut angled subtly inward
+  const strut = new THREE.CylinderGeometry(0.022, 0.026, radius * 1.15, 10);
+  strut.rotateZ(side * 0.16);
+  strut.translate(-side * 0.15, radius * 0.42, 0);
+  parts.push(strut);
+
+  // Lower wishbone arms curving inboard to chassis subframe
+  for (const zOff of [-0.14, 0.14]) {
+    const armCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(-side * 0.08, -radius * 0.24, zOff * 0.25),
+      new THREE.Vector3(-side * 0.28, -radius * 0.26, zOff),
+    ]);
+    parts.push(new THREE.TubeGeometry(armCurve, 6, 0.014, 6, false));
+  }
+  // Upper control link
+  const upperCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-side * 0.11, radius * 0.34, 0),
+    new THREE.Vector3(-side * 0.30, radius * 0.36, -0.06),
+  ]);
+  parts.push(new THREE.TubeGeometry(upperCurve, 6, 0.012, 6, false));
+
+  const merged = safeMerge(parts);
+  for (const g of parts) g.dispose();
+  return merged;
+}
+
+/** Builds horizontal aero grille louver slats for upper nose grilles (R34 / AE86) */
+export function buildUpperGrilleSlats(width: number, height: number, count = 3): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < count; i++) {
+    const t = count === 1 ? 0 : (i / (count - 1)) - 0.5;
+    const slat = new THREE.BoxGeometry(width * 1.92, 0.01, 0.045);
+    slat.translate(0, t * height * 1.25, 0);
+    parts.push(slat);
+  }
+  const merged = safeMerge(parts);
+  for (const g of parts) g.dispose();
+  return merged;
+}
+
+/** Builds authentic distinct stock rear spoiler per JDM car model */
+export function buildStockCarWing(carId: CarId, spec: CarSpec): THREE.BufferGeometry | null {
+  if (carId === 'rx7') {
+    // Iconic sweeping FD-3S whale-tail bridge wing curving smoothly down into rear deck
+    const parts: THREE.BufferGeometry[] = [];
+    const w = spec.width * 0.80;
+    const blade = buildAirfoilWingBlade(w, 0.22, 0.042);
+    blade.rotateX(0.06);
+    blade.translate(0, 0.20, 0.05);
+    parts.push(blade);
+
+    for (const side of [-1, 1] as const) {
+      const legCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * (w * 0.44), -0.02, -0.02),
+        new THREE.Vector3(side * (w * 0.46), 0.11, 0.02),
+        new THREE.Vector3(side * (w * 0.45), 0.21, 0.06),
+      ]);
+      const leg = new THREE.TubeGeometry(legCurve, 10, 0.042, 8, false);
+      leg.scale(0.68, 1.0, 2.2);
+      parts.push(leg);
+    }
+    const merged = safeMerge(parts);
+    for (const g of parts) g.dispose();
+    return merged;
+  }
+
+  if (carId === 'r34') {
+    // Commanding boxy-modern twin-post BNR-34 GT-R rear wing
+    const parts: THREE.BufferGeometry[] = [];
+    const w = spec.width * 0.82;
+    const blade = buildAirfoilWingBlade(w, 0.26, 0.046);
+    blade.rotateX(0.08);
+    blade.translate(0, 0.24, 0.04);
+    parts.push(blade);
+
+    const endShape = new THREE.Shape();
+    endShape.moveTo(-0.14, 0);
+    endShape.lineTo(0.14, 0);
+    endShape.lineTo(0.18, 0.29);
+    endShape.lineTo(-0.08, 0.26);
+    endShape.closePath();
+    const endGeo = new THREE.ExtrudeGeometry(endShape, {
+      depth: 0.028,
+      bevelEnabled: true,
+      bevelThickness: 0.008,
+      bevelSize: 0.006,
+      bevelSegments: 2,
+    });
+    endGeo.translate(0, 0, -0.014);
+    endGeo.rotateY(Math.PI / 2);
+
+    for (const side of [-1, 1] as const) {
+      const e = endGeo.clone();
+      e.translate(side * (w * 0.48), -0.02, 0.02);
+      parts.push(e);
+    }
+    endGeo.dispose();
+    const merged = safeMerge(parts);
+    for (const g of parts) g.dispose();
+    return merged;
+  }
+
+  // AE86 stock: subtle crisp Kamm-tail rear hatch lip spoiler
+  const lip = new THREE.BoxGeometry(spec.width * 0.72, 0.036, 0.11);
+  lip.rotateX(-0.26);
+  lip.translate(0, 0.025, 0.08);
+  return lip;
+}
+
+/** Builds visible rear differential housing + twin halfshaft axles peeking beneath diffuser */
+export function buildRearDiffAndArms(trackWidth: number): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const diff = new THREE.SphereGeometry(0.115, 12, 10);
+  diff.scale(1.15, 0.92, 1.3);
+  parts.push(diff);
+  const axle = new THREE.CylinderGeometry(0.022, 0.022, trackWidth * 0.72, 10);
+  axle.rotateZ(Math.PI / 2);
+  parts.push(axle);
+  const merged = safeMerge(parts);
+  for (const g of parts) g.dispose();
+  return merged;
+}
+
+/** Builds thin horizontal heater defroster filaments across the rear window glass */
+export function buildRearWindowDefroster(width: number, height: number, lines = 7): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  for (let i = 0; i < lines; i++) {
+    const t = (i / (lines - 1)) - 0.5;
+    const bar = new THREE.BoxGeometry(width, 0.004, 0.003);
+    bar.translate(0, t * height, 0);
+    parts.push(bar);
+  }
+  const merged = safeMerge(parts);
+  for (const g of parts) g.dispose();
+  return merged;
+}
+
