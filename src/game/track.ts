@@ -13,6 +13,16 @@ import {
   createStreetlampVolumetricCones,
   createTunnelVolumetricCurtains,
 } from './volumetrics';
+import {
+  buildGrassTuftGeometry,
+  buildRealCedarCrownGeometry,
+  buildRealCedarTrunkGeometry,
+  buildRealSakuraCrownGeometry,
+  buildRealSakuraTrunkGeometry,
+  createBotanicalCardTexture,
+  createFoliageBacklightMaterial,
+  displaceRockBlocks,
+} from './natureKit';
 
 export interface TrackSample {
   position: THREE.Vector3;
@@ -47,6 +57,8 @@ export interface TougeTrack {
   setDetailFraction: (fraction: number) => void;
   setAOIntensity: (intensity: number) => void;
   setVolumetricsEnabled: (enabled: boolean) => void;
+  setWetness: (wetness: number) => void;
+  setSunDir: (dir: THREE.Vector3) => void;
   queryClosest: (x: number, z: number, hintIndex?: number) => {
     index: number;
     sample: TrackSample;
@@ -263,6 +275,7 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   roadGeo.computeVertexNormals();
   tryComputeTangents(roadGeo);
 
+  const roadWetnessUniform = { value: 0.45 };
   const roadMat = new THREE.MeshStandardMaterial({
     map: textures.asphaltMap,
     normalMap: textures.asphaltNormal,
@@ -272,9 +285,74 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
     aoMap: textures.asphaltAO,
     aoMapIntensity: 0.86,
     metalness: 0.08,
-    envMapIntensity: 1.3,
+    envMapIntensity: 1.45,
     side: THREE.DoubleSide,
   });
+  // Real-life asphalt shader (#21, #38, #41): darker smoother wheel lanes, wet edge puddles & gutter dirt creep
+  roadMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uRoadWetness = roadWetnessUniform;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vRoadWorldPos;\nvarying vec2 vRoadStripUv;')
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nvRoadWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvRoadStripUv = uv;'
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        uniform float uRoadWetness;
+        varying vec3 vRoadWorldPos;
+        varying vec2 vRoadStripUv;
+        float rdHash(vec2 p){ p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+        float rdNoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f); return mix(mix(rdHash(i), rdHash(i + vec2(1.0, 0.0)), f.x), mix(rdHash(i + vec2(0.0, 1.0)), rdHash(i + vec2(1.0, 1.0)), f.x), f.y); }`
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        float laneU = clamp(vRoadStripUv.x, 0.0, 1.0);
+        float edgeDist = min(laneU, 1.0 - laneU);
+        float trackL = exp(-pow(abs(laneU - 0.25) / 0.11, 2.0));
+        float trackR = exp(-pow(abs(laneU - 0.75) / 0.11, 2.0));
+        float tirePol = clamp(trackL + trackR, 0.0, 1.0);
+        float pNoise = rdNoise(vRoadWorldPos.xz * 0.085) * 0.58 + rdNoise(vRoadWorldPos.xz * 0.29 + 5.1) * 0.28 + rdNoise(vRoadWorldPos.xz * 0.92) * 0.14;
+        float tarPatch = smoothstep(0.68, 0.78, rdNoise(vRoadWorldPos.xz * 0.042 + 12.7));
+        float edgeGrime = smoothstep(0.16, 0.0, edgeDist);
+        float lowBias = tirePol * 0.14 + edgeGrime * 0.22 - exp(-pow(abs(laneU - 0.5) / 0.1, 2.0)) * 0.1;
+        float puddleLim = 0.76 - uRoadWetness * 0.36;
+        float dampMask = uRoadWetness > 0.05 ? smoothstep(puddleLim - 0.22, puddleLim, pNoise + lowBias) : 0.0;
+        float puddleMask = clamp(uRoadWetness * 1.45, 0.0, 1.0) * smoothstep(puddleLim, puddleLim + 0.12, pNoise + lowBias);
+        diffuseColor.rgb *= mix(1.0, 0.84, tirePol * 0.65);
+        diffuseColor.rgb *= mix(1.0, 0.72, tarPatch * 0.6);
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.19, 0.175, 0.155), edgeGrime * 0.38);
+        diffuseColor.rgb *= mix(1.0, 0.68, dampMask * 0.65) * mix(1.0, 0.78, puddleMask * 0.55);`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        float rlU = clamp(vRoadStripUv.x, 0.0, 1.0);
+        float reDist = min(rlU, 1.0 - rlU);
+        float rTrack = clamp(exp(-pow(abs(rlU - 0.25) / 0.11, 2.0)) + exp(-pow(abs(rlU - 0.75) / 0.11, 2.0)), 0.0, 1.0);
+        float rNoise = rdNoise(vRoadWorldPos.xz * 0.085) * 0.58 + rdNoise(vRoadWorldPos.xz * 0.29 + 5.1) * 0.28 + rdNoise(vRoadWorldPos.xz * 0.92) * 0.14;
+        float rEdge = smoothstep(0.16, 0.0, reDist);
+        float rLow = rTrack * 0.14 + rEdge * 0.22 - exp(-pow(abs(rlU - 0.5) / 0.1, 2.0)) * 0.1;
+        float rLim = 0.76 - uRoadWetness * 0.36;
+        float rDamp = uRoadWetness > 0.05 ? smoothstep(rLim - 0.22, rLim, rNoise + rLow) : 0.0;
+        float rPuddle = clamp(uRoadWetness * 1.45, 0.0, 1.0) * smoothstep(rLim, rLim + 0.12, rNoise + rLow);
+        roughnessFactor = mix(roughnessFactor, roughnessFactor * 0.66, rTrack * 0.65 + uRoadWetness * 0.28);
+        roughnessFactor = mix(roughnessFactor, 0.28, rDamp * 0.65);
+        roughnessFactor = mix(roughnessFactor, 0.05, rPuddle);`
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        float nlU = clamp(vRoadStripUv.x, 0.0, 1.0);
+        float nNoise = rdNoise(vRoadWorldPos.xz * 0.085) * 0.58 + rdNoise(vRoadWorldPos.xz * 0.29 + 5.1) * 0.28;
+        float nLim = 0.76 - uRoadWetness * 0.36;
+        float nPuddle = clamp(uRoadWetness * 1.45, 0.0, 1.0) * smoothstep(nLim, nLim + 0.12, nNoise + smoothstep(0.16, 0.0, min(nlU, 1.0 - nlU)) * 0.22);
+        normal = normalize(mix(normal, normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz), nPuddle * 0.85));`
+      );
+  };
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
   roadMesh.receiveShadow = true;
   group.add(roadMesh);
@@ -533,52 +611,107 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
 
   // Tranquil mountain lake planar reflector is mounted by GameEngine at (85, -5, -45), r=95
 
-  // --- 3. ICONIC SNOW-CAPPED MOUNT FUJI (procedural volcanic gully erosion) ---
+  // --- 3. ICONIC SNOW-CAPPED MOUNT FUJI (authentic flared concave stratovolcano profile) ---
   const fujiGroup = new THREE.Group();
-  const fujiBaseGeo = new THREE.ConeGeometry(285, 225, 56, 10);
+  const fujiBaseGeo = new THREE.CylinderGeometry(28, 340, 238, 64, 18);
   const fbPos = fujiBaseGeo.attributes.position;
   for (let i = 0; i < fbPos.count; i++) {
     const px = fbPos.getX(i);
-    const py = fbPos.getY(i);
+    const py = fbPos.getY(i); // -119 .. +119
     const pz = fbPos.getZ(i);
-    if (py < 95) {
-      const gully = ridgedNoise2D(px * 0.015, pz * 0.015, 3, 211);
-      const scaleOut = 1 + (gully - 0.5) * 0.09;
-      fbPos.setX(i, px * scaleOut);
-      fbPos.setZ(i, pz * scaleOut);
+    const hNorm = THREE.MathUtils.clamp((py + 119) / 238, 0, 1);
+    // Real concave Mount Fuji catenary flare (gentle skirt rising to steep summit cone!)
+    const rOrig = Math.hypot(px, pz);
+    const desiredR = THREE.MathUtils.lerp(355, 24, Math.pow(hNorm, 0.62));
+    const gully = ridgedNoise2D(px * 0.014, pz * 0.014, 3, 211);
+    const scaleOut = rOrig > 1 ? (desiredR / rOrig) * (1 + (gully - 0.5) * 0.1 * (1 - hNorm * 0.55)) : 1;
+    fbPos.setX(i, px * scaleOut);
+    fbPos.setZ(i, pz * scaleOut);
+    // Subtle crater rim notches at top
+    if (hNorm > 0.94) {
+      const ang = Math.atan2(pz, px);
+      fbPos.setY(i, py + Math.sin(ang * 5.0) * 3.5);
     }
   }
   fujiBaseGeo.computeVertexNormals();
   const fujiMat = new THREE.MeshStandardMaterial({
-    color: 0x3b4860,
-    roughness: 0.92,
-    metalness: 0.04,
+    color: 0x354259,
+    roughness: 0.94,
+    metalness: 0.03,
   });
   const fujiBase = new THREE.Mesh(fujiBaseGeo, fujiMat);
   fujiGroup.add(fujiBase);
 
-  const fujiSnowGeo = new THREE.ConeGeometry(124, 98, 56, 5);
+  const fujiSnowGeo = new THREE.CylinderGeometry(29, 178, 118, 64, 10);
   const fPos = fujiSnowGeo.attributes.position;
   for (let i = 0; i < fPos.count; i++) {
     const px = fPos.getX(i);
-    const py = fPos.getY(i);
+    const py = fPos.getY(i); // -59 .. +59
     const pz = fPos.getZ(i);
-    if (py < 10) {
-      const erosion = fbm2D(Math.cos(Math.atan2(pz, px)) * 3.2, Math.sin(Math.atan2(pz, px)) * 3.2, 4, 317);
-      fPos.setY(i, py + (erosion - 0.5) * 34);
+    const hNorm = THREE.MathUtils.clamp((py + 59) / 118, 0, 1);
+    const rOrig = Math.hypot(px, pz);
+    const globalH = 0.5 + hNorm * 0.5;
+    const desiredR = THREE.MathUtils.lerp(355, 24, Math.pow(globalH, 0.62)) + 2.8;
+    const gully = ridgedNoise2D(px * 0.014, pz * 0.014, 3, 211);
+    const sc = rOrig > 1 ? (desiredR / rOrig) * (1 + (gully - 0.5) * 0.095 * (1 - globalH * 0.55)) : 1;
+    fPos.setX(i, px * sc);
+    fPos.setZ(i, pz * sc);
+    if (hNorm < 0.28) {
+      // Ragged snow tongue fingers dipping into volcanic gullies
+      const ang = Math.atan2(pz, px);
+      const erosion = fbm2D(Math.cos(ang) * 4.5, Math.sin(ang) * 4.5, 4, 317);
+      fPos.setY(i, py + (erosion - 0.5) * 46);
     }
   }
   fujiSnowGeo.computeVertexNormals();
   const fujiSnowMat = new THREE.MeshStandardMaterial({
-    color: 0xf4f7fc,
-    roughness: 0.72,
-    metalness: 0.05,
+    color: 0xe6edf6,
+    roughness: 0.78,
+    metalness: 0.03,
   });
   const fujiSnow = new THREE.Mesh(fujiSnowGeo, fujiSnowMat);
-  fujiSnow.position.y = 65;
+  fujiSnow.position.y = 60.5;
   fujiGroup.add(fujiSnow);
   fujiGroup.position.set(-140, 88, -560);
   group.add(fujiGroup);
+
+  // --- 3b. LAYERED DISTANT HAKONE MOUNTAIN RIDGES (#22 Mountains behind it all) ---
+  const ridgeRadii = [560, 740, 910];
+  const ridgeHeights = [95, 138, 178];
+  const ridgeColors = [0x2e3b4e, 0x384862, 0x455878];
+  for (let ri = 0; ri < ridgeRadii.length; ri++) {
+    const rad = ridgeRadii[ri];
+    const segs = 96;
+    const rGeo = new THREE.CylinderGeometry(rad, rad + 45, 1, segs, 1, true);
+    const rp = rGeo.attributes.position;
+    for (let i = 0; i < rp.count; i++) {
+      const px = rp.getX(i);
+      const py = rp.getY(i);
+      const pz = rp.getZ(i);
+      if (py > 0) {
+        const ang = Math.atan2(pz, px);
+        const h1 = ridgedNoise2D(Math.cos(ang) * 2.4 + ri * 7.1, Math.sin(ang) * 2.4 - ri * 3.3, 4, 501 + ri * 17);
+        const h2 = fbm2D(Math.cos(ang) * 5.8, Math.sin(ang) * 5.8 + ri * 4.2, 3, 613 + ri * 11);
+        // Dip ridge slightly behind Mt. Fuji bearing so the volcano silhouette dominates!
+        const fujiBearing = Math.atan2(-560, -140);
+        let dAng = Math.abs(ang - fujiBearing);
+        if (dAng > Math.PI) dAng = Math.PI * 2 - dAng;
+        const fujiGap = THREE.MathUtils.smoothstep(dAng, 0.15, 0.65);
+        rp.setY(i, (h1 * ridgeHeights[ri] + h2 * 44) * (0.38 + 0.62 * fujiGap));
+      } else {
+        rp.setY(i, -65);
+      }
+    }
+    rGeo.computeVertexNormals();
+    const rMat = new THREE.MeshStandardMaterial({
+      color: ridgeColors[ri],
+      roughness: 0.96,
+      metalness: 0.0,
+      side: THREE.DoubleSide,
+    });
+    const rMesh = new THREE.Mesh(rGeo, rMat);
+    group.add(rMesh);
+  }
 
   // --- 4. VERMILION TORII SHRINE GATES ---
   const toriiMat = new THREE.MeshStandardMaterial({
@@ -685,9 +818,13 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   const lampVolumetrics = createStreetlampVolumetricCones(lampBundle.bulbPositions);
   group.add(lampVolumetrics.mesh);
 
-  // --- 7. INSTANCED JAPANESE FOLIAGE: SAKURA CHERRY BLOSSOMS, CEDARS, BAMBOO, ROCKS ---
-  const sakuraTrunkGeo = new THREE.CylinderGeometry(0.28, 0.52, 5.2, 7);
-  sakuraTrunkGeo.translate(0, 2.6, 0);
+  // --- 7. REAL BRANCHED SAKURA, DROOPING SUGI CEDARS, BAMBOO, FRACTURED ROCKS & GRASS TUFTS ---
+  const sunDirDefault = new THREE.Vector3(-120, 48, -160).normalize();
+  const sakuraCardTex = createBotanicalCardTexture('sakura');
+  const cedarCardTex = createBotanicalCardTexture('cedar');
+
+  const sakuraTrunkGeo = buildRealSakuraTrunkGeometry();
+  const cedarTrunkGeo = buildRealCedarTrunkGeometry();
   const trunkMat = new THREE.MeshStandardMaterial({
     map: textures.barkMap,
     normalMap: textures.barkNormal,
@@ -696,35 +833,36 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
     roughness: 1.0,
   });
 
-  const sakuraCanopyGeo = new THREE.DodecahedronGeometry(3.8, 1);
-  sakuraCanopyGeo.scale(1.25, 0.72, 1.25);
-  sakuraCanopyGeo.translate(0, 6.2, 0);
-  const sakuraMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.78,
-    metalness: 0.02,
-  });
+  const sakuraCanopyGeo = buildRealSakuraCrownGeometry();
+  const sakuraMat = createFoliageBacklightMaterial(sakuraCardTex, sunDirDefault, 0xffffff, 0xffd2de, 0.42);
 
-  const cedarGeo = new THREE.ConeGeometry(3.2, 12.5, 7);
-  cedarGeo.translate(0, 7.4, 0);
-  const cedarMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
-    roughness: 0.86,
-  });
+  const cedarGeo = buildRealCedarCrownGeometry();
+  const cedarMat = createFoliageBacklightMaterial(cedarCardTex, sunDirDefault, 0xffffff, 0x7aa658, 0.4);
 
   const bambooGeo = new THREE.CylinderGeometry(0.14, 0.19, 13.5, 6);
   bambooGeo.translate(0, 6.75, 0);
   const bambooMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.52 });
 
-  const rockGeo = new THREE.DodecahedronGeometry(2.6, 1);
-  rockGeo.scale(1.4, 0.75, 1.15);
+  // Fractured Voronoi block boulder geometry (replaces smooth dodecahedron ball!)
+  const rockGeo = new THREE.IcosahedronGeometry(2.6, 2);
+  rockGeo.scale(1.38, 0.78, 1.15);
+  displaceRockBlocks(rockGeo, { size: 1.75, depth: 0.78, flat: 0.56, seed: 13 });
   const rockMat = new THREE.MeshStandardMaterial({
     map: textures.stoneMap,
     normalMap: textures.stoneNormal,
-    normalScale: new THREE.Vector2(1.15, 1.15),
+    normalScale: new THREE.Vector2(1.25, 1.25),
     roughnessMap: textures.stoneRoughness,
     roughness: 1.0,
-    metalness: 0.04,
+    metalness: 0.03,
+  });
+
+  // Roadside bent grass tufts (#25)
+  const grassGeo = buildGrassTuftGeometry();
+  const grassMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.88,
+    metalness: 0.0,
+    side: THREE.DoubleSide,
   });
 
   const sakuraMatrices: THREE.Matrix4[] = [];
@@ -734,6 +872,8 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   const bambooMatrices: THREE.Matrix4[] = [];
   const bambooColors: THREE.Color[] = [];
   const rockMatrices: THREE.Matrix4[] = [];
+  const grassMatrices: THREE.Matrix4[] = [];
+  const grassColors: THREE.Color[] = [];
 
   let seed = 8686;
   const rand = () => {
@@ -793,12 +933,30 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
         }
       }
 
-      if (rand() < 0.22) {
-        dummy.position.set(px + (rand() - 0.5) * 6, py + 0.5, pz + (rand() - 0.5) * 6);
-        dummy.rotation.set(rand() * 0.4, rand() * Math.PI, rand() * 0.4);
-        dummy.scale.setScalar(0.75 + rand() * 1.45);
+      if (rand() < 0.24) {
+        dummy.position.set(px + (rand() - 0.5) * 6, py + 0.35, pz + (rand() - 0.5) * 6);
+        dummy.rotation.set(rand() * 0.4, rand() * Math.PI * 2, rand() * 0.4);
+        dummy.scale.setScalar(0.72 + rand() * 1.38);
         dummy.updateMatrix();
         rockMatrices.push(dummy.matrix.clone());
+      }
+
+      // Scatter natural roadside grass tufts hugging guardrail shoulders
+      if (i % 1 === 0) {
+        const gDist = railOffset + 0.55 + rand() * 3.8;
+        const gx = sp.position.x + sp.right.x * side * gDist;
+        const gz = sp.position.z + sp.right.z * side * gDist;
+        const bankDrop = Math.sin(sp.bank) * halfW * side;
+        const gy = sp.position.y + bankDrop - 0.08 - rand() * 0.14;
+        for (let gt = 0; gt < 2; gt++) {
+          dummy.position.set(gx + (rand() - 0.5) * 1.6, gy, gz + (rand() - 0.5) * 1.6);
+          dummy.rotation.set((rand() - 0.5) * 0.14, rand() * Math.PI * 2, (rand() - 0.5) * 0.14);
+          const gsc = 0.78 + rand() * 0.85;
+          dummy.scale.set(gsc, gsc * (0.8 + rand() * 0.55), gsc);
+          dummy.updateMatrix();
+          grassMatrices.push(dummy.matrix.clone());
+          grassColors.push(new THREE.Color().setHSL(0.24 + (rand() - 0.5) * 0.05, 0.34, 0.46 + rand() * 0.18));
+        }
       }
     }
   }
@@ -820,7 +978,7 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   }
 
   if (cedarMatrices.length > 0) {
-    const cTrunks = new THREE.InstancedMesh(sakuraTrunkGeo, trunkMat, cedarMatrices.length);
+    const cTrunks = new THREE.InstancedMesh(cedarTrunkGeo, trunkMat, cedarMatrices.length);
     const cCones = new THREE.InstancedMesh(cedarGeo, cedarMat, cedarMatrices.length);
     cedarMatrices.forEach((m, i) => {
       cTrunks.setMatrixAt(i, m);
@@ -853,6 +1011,18 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
     rInst.instanceMatrix.needsUpdate = true;
     rInst.computeBoundingSphere();
     group.add(rInst);
+  }
+
+  if (grassMatrices.length > 0) {
+    const gInst = new THREE.InstancedMesh(grassGeo, grassMat, grassMatrices.length);
+    grassMatrices.forEach((m, i) => {
+      gInst.setMatrixAt(i, m);
+      gInst.setColorAt(i, grassColors[i]);
+    });
+    gInst.instanceMatrix.needsUpdate = true;
+    if (gInst.instanceColor) gInst.instanceColor.needsUpdate = true;
+    gInst.computeBoundingSphere();
+    group.add(gInst);
   }
 
   // --- 8. CLIPPING ZONES (Outer drift markers that award bonus points!) ---
@@ -930,7 +1100,15 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   group.traverse((child) => {
     if ((child as THREE.InstancedMesh).isInstancedMesh) {
       const inst = child as THREE.InstancedMesh;
-      if (inst.geometry === sakuraTrunkGeo || inst.geometry === sakuraCanopyGeo || inst.geometry === cedarGeo || inst.geometry === bambooGeo || inst.geometry === rockGeo) {
+      if (
+        inst.geometry === sakuraTrunkGeo ||
+        inst.geometry === cedarTrunkGeo ||
+        inst.geometry === sakuraCanopyGeo ||
+        inst.geometry === cedarGeo ||
+        inst.geometry === bambooGeo ||
+        inst.geometry === rockGeo ||
+        inst.geometry === grassGeo
+      ) {
         lodInstanced.push({
           mesh: inst,
           fullCount: inst.count,
@@ -953,6 +1131,8 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
     clippingZones,
     sakuraBounds: { cx: mapCx, cz: mapCz, radius: 180 },
     updateVolumetrics: (elapsedTime: number, nightFactor: number) => {
+      if (sakuraMat.userData.uTime) sakuraMat.userData.uTime.value = elapsedTime;
+      if (cedarMat.userData.uTime) cedarMat.userData.uTime.value = elapsedTime;
       lampVolumetrics.mesh.visible = volumetricsEnabled;
       tunnelVolumetrics.mesh.visible = volumetricsEnabled;
       if (!volumetricsEnabled) return;
@@ -976,6 +1156,13 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
       lampVolumetrics.mesh.visible = enabled;
       tunnelVolumetrics.mesh.visible = enabled;
     },
+    setWetness: (wetness: number) => {
+      roadWetnessUniform.value = Math.min(1, Math.max(0, wetness));
+    },
+    setSunDir: (dir: THREE.Vector3) => {
+      if (sakuraMat.userData.uSunDir) sakuraMat.userData.uSunDir.value.copy(dir).normalize();
+      if (cedarMat.userData.uSunDir) cedarMat.userData.uSunDir.value.copy(dir).normalize();
+    },
     queryClosest,
     dispose: () => {
       const disposedGeos = new Set<THREE.BufferGeometry>();
@@ -991,12 +1178,17 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
           for (const m of mats) {
             if (m && !disposedMats.has(m)) {
               disposedMats.add(m);
+              if (m.userData?.ownedMap instanceof THREE.Texture) {
+                m.userData.ownedMap.dispose();
+              }
               m.dispose();
             }
           }
         }
       });
       startLineTex.dispose();
+      sakuraCardTex.dispose();
+      cedarCardTex.dispose();
     },
   };
 }

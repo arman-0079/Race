@@ -69,6 +69,8 @@ const ColorGradingShader = {
     uNitroSurge: { value: 0 },
     uMotionBlur: { value: 0 },
     uAOStrength: { value: 0.5 },
+    uRainLens: { value: 0 },
+    uNightEye: { value: 0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -92,29 +94,57 @@ const ColorGradingShader = {
     uniform float uNitroSurge;
     uniform float uMotionBlur;
     uniform float uAOStrength;
+    uniform float uRainLens;
+    uniform float uNightEye;
     varying vec2 vUv;
 
     float cgHash(vec2 p) {
       return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
     }
 
+    vec2 cgHash2(vec2 p) {
+      vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+      p3 += dot(p3, p3.yzx + 33.33);
+      return fract((p3.xx + p3.yz) * p3.zy);
+    }
+
     void main() {
       vec2 centered = vUv - 0.5;
       float rDist = length(centered);
 
+      // Subtle optical raindrops on lens margins during rain/storm (keeps center driving view sharp!)
+      vec2 lensUv = vUv;
+      float dropSpec = 0.0;
+      if (uRainLens > 0.01) {
+        float edgeMask = smoothstep(0.24, 0.62, rDist);
+        vec2 gridUv = vUv * vec2(14.0, 9.0);
+        gridUv.y += uTime * 0.48;
+        vec2 cell = floor(gridUv);
+        vec2 f = fract(gridUv) - 0.5;
+        vec2 rnd = cgHash2(cell);
+        float present = step(0.62, rnd.x) * edgeMask * uRainLens;
+        vec2 dropOff = (rnd - 0.5) * 0.42;
+        vec2 d = f - dropOff;
+        d.y *= 0.72; // teardrop stretch
+        float dl = length(d);
+        float bead = smoothstep(0.16, 0.03, dl) * present;
+        lensUv = clamp(vUv - d * bead * 0.045, 0.001, 0.999);
+        dropSpec = smoothstep(0.065, 0.015, length(d - vec2(-0.028, 0.036))) * present * 0.24;
+      }
+
       // Subtle radial chromatic edge fringe (intensifies slightly during Nitro)
       float ca = (uChromatic + uNitroSurge * 0.0028) * rDist * rDist * 3.2;
-      float r = texture2D(tDiffuse, vUv - centered * ca).r;
-      float g = texture2D(tDiffuse, vUv).g;
-      float b = texture2D(tDiffuse, vUv + centered * ca).b;
+      float r = texture2D(tDiffuse, lensUv - centered * ca).r;
+      float g = texture2D(tDiffuse, lensUv).g;
+      float b = texture2D(tDiffuse, lensUv + centered * ca).b;
       vec3 col = max(vec3(0.0), vec3(r, g, b));
 
       // Lightweight radial speed motion blur (0 extra render passes; activates with speed/Nitro!)
       if (uMotionBlur > 0.005) {
         vec2 blurDir = centered * uMotionBlur * 0.022 * smoothstep(0.14, 0.72, rDist);
-        vec3 s1 = max(vec3(0.0), texture2D(tDiffuse, clamp(vUv - blurDir, 0.001, 0.999)).rgb);
-        vec3 s2 = max(vec3(0.0), texture2D(tDiffuse, clamp(vUv - blurDir * 2.0, 0.001, 0.999)).rgb);
-        vec3 s3 = max(vec3(0.0), texture2D(tDiffuse, clamp(vUv - blurDir * 3.0, 0.001, 0.999)).rgb);
+        vec3 s1 = max(vec3(0.0), texture2D(tDiffuse, clamp(lensUv - blurDir, 0.001, 0.999)).rgb);
+        vec3 s2 = max(vec3(0.0), texture2D(tDiffuse, clamp(lensUv - blurDir * 2.0, 0.001, 0.999)).rgb);
+        vec3 s3 = max(vec3(0.0), texture2D(tDiffuse, clamp(lensUv - blurDir * 3.0, 0.001, 0.999)).rgb);
         col = col * 0.46 + s1 * 0.24 + s2 * 0.18 + s3 * 0.12;
       }
 
@@ -136,22 +166,34 @@ const ColorGradingShader = {
       // Subtle screen-space contact/edge AO deepening in shadowed creases when Ambient Occlusion is enabled
       if (uAOStrength > 0.01) {
         vec2 texel = vec2(0.0015, 0.0026);
-        float lN = dot(texture2D(tDiffuse, clamp(vUv + vec2(0.0, texel.y), 0.001, 0.999)).rgb, lumaW);
-        float lS = dot(texture2D(tDiffuse, clamp(vUv - vec2(0.0, texel.y), 0.001, 0.999)).rgb, lumaW);
-        float lE = dot(texture2D(tDiffuse, clamp(vUv + vec2(texel.x, 0.0), 0.001, 0.999)).rgb, lumaW);
-        float lW = dot(texture2D(tDiffuse, clamp(vUv - vec2(texel.x, 0.0), 0.001, 0.999)).rgb, lumaW);
+        float lN = dot(texture2D(tDiffuse, clamp(lensUv + vec2(0.0, texel.y), 0.001, 0.999)).rgb, lumaW);
+        float lS = dot(texture2D(tDiffuse, clamp(lensUv - vec2(0.0, texel.y), 0.001, 0.999)).rgb, lumaW);
+        float lE = dot(texture2D(tDiffuse, clamp(lensUv + vec2(texel.x, 0.0), 0.001, 0.999)).rgb, lumaW);
+        float lW = dot(texture2D(tDiffuse, clamp(lensUv - vec2(texel.x, 0.0), 0.001, 0.999)).rgb, lumaW);
         float avgNb = (lN + lS + lE + lW) * 0.25;
         float cavity = clamp((avgNb - luma) * 2.2, 0.0, 0.28) * uAOStrength;
         col *= (1.0 - cavity);
       }
 
-      // Vibrance (boosts muted hues like dusk mountain foliage more than already-vivid brake lights)
+      // Subtle scotopic night vision response (#88 The dark edge of the eye): deep shadows desaturate & cool slightly
       float l2 = dot(col, lumaW);
+      if (uNightEye > 0.01) {
+        float darkMask = (1.0 - smoothstep(0.02, 0.22, l2)) * uNightEye;
+        vec3 scotopic = vec3(l2 * 0.84, l2 * 0.94, l2 * 1.14);
+        col = mix(col, scotopic, darkMask * 0.42);
+      }
+
+      // Vibrance (boosts muted hues like dusk mountain foliage more than already-vivid brake lights)
       float maxC = max(col.r, max(col.g, col.b));
       float minC = min(col.r, min(col.g, col.b));
       float satCur = maxC - minC;
       float vibAmt = uVibrance * (1.0 - smoothstep(0.0, 0.8, satCur));
       col = mix(vec3(l2), col, uSaturation + vibAmt);
+
+      // Tiny specular highlight on outer lens rain beads
+      if (dropSpec > 0.001) {
+        col += vec3(0.75, 0.86, 1.0) * dropSpec;
+      }
 
       // Cool-blue crisp speed tint on edges during Nitro boost
       col = mix(col, col * vec3(0.92, 1.0, 1.14), uNitroSurge * smoothstep(0.2, 0.72, rDist) * 0.65);

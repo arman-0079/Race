@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { ProceduralTexturePack } from './textures';
 import type { TrackSample, ClippingZone } from './track';
 import { fbm2D, ridgedNoise2D } from './noise';
+import { createBotanicalCardTexture } from './natureKit';
 
 function createSeededRandom(seedInit: number): () => number {
   let seed = seedInit;
@@ -558,31 +559,89 @@ export function buildInstancedMountainForest(params: TerrainInstancingParams): T
     dummy.updateMatrix();
     trunkMatrices.push(dummy.matrix.clone());
     lowerCanopyMatrices.push(dummy.matrix.clone());
-    upperCanopyMatrices.push(dummy.matrix.clone());
 
-    const shade = 0.12 + groveNoise * 0.1 + rand() * 0.06;
-    foliageColors.push(new THREE.Color().setHSL(0.35 + (rand() - 0.5) * 0.055, 0.38, shade));
+    const shade = 0.24 + groveNoise * 0.16 + rand() * 0.1;
+    foliageColors.push(new THREE.Color().setHSL(0.35 + (rand() - 0.5) * 0.055, 0.34, shade));
     placed++;
   }
 
-  const trunkGeo = new THREE.CylinderGeometry(0.32, 0.58, 4.8, 6);
-  trunkGeo.translate(0, 2.4, 0);
+  const trunkGeo = new THREE.CylinderGeometry(0.28, 0.54, 5.2, 5);
+  trunkGeo.translate(0, 2.6, 0);
   const trunkMat = new THREE.MeshStandardMaterial({ color: 0x3b2f26, roughness: 0.95 });
 
-  // Two-tier layered sugi (Japanese cedar) silhouette
-  const lowerConeGeo = new THREE.ConeGeometry(4.1, 10.5, 6);
-  lowerConeGeo.translate(0, 6.8, 0);
-  const upperConeGeo = new THREE.ConeGeometry(2.85, 8.8, 6);
-  upperConeGeo.translate(0, 11.4, 0);
-  const foliageMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.02 });
+  // Lightweight 3-tier crossed botanical cedar bough cards (replaces smooth ConeGeometry with jagged pine silhouettes in 1 draw call)
+  const cardTex = createBotanicalCardTexture('cedar');
+  const tierDefs = [
+    { y: 5.2, w: 7.4, h: 6.4, rotOff: 0.0 },
+    { y: 8.6, w: 5.8, h: 5.8, rotOff: 0.52 },
+    { y: 11.8, w: 4.1, h: 5.0, rotOff: 1.04 },
+  ];
+  const cardPlanes: THREE.BufferGeometry[] = [];
+  for (let t = 0; t < tierDefs.length; t++) {
+    const td = tierDefs[t];
+    for (let k = 0; k < 2; k++) {
+      const p = new THREE.PlaneGeometry(td.w, td.h);
+      p.rotateX(0.22);
+      p.rotateY(td.rotOff + k * (Math.PI * 0.5));
+      p.translate(0, td.y, 0);
+      cardPlanes.push(p.toNonIndexed());
+      p.dispose();
+    }
+  }
+  let totalVerts = 0;
+  for (const cp of cardPlanes) totalVerts += cp.attributes.position.count;
+  const cPos = new Float32Array(totalVerts * 3);
+  const cNorm = new Float32Array(totalVerts * 3);
+  const cUv = new Float32Array(totalVerts * 2);
+  let off = 0;
+  const nv = new THREE.Vector3();
+  const center = new THREE.Vector3(0, 7.2, 0);
+  for (const cp of cardPlanes) {
+    const pa = cp.attributes.position;
+    const ua = cp.attributes.uv;
+    for (let i = 0; i < pa.count; i++) {
+      const x = pa.getX(i);
+      const y = pa.getY(i);
+      const z = pa.getZ(i);
+      const i3 = (off + i) * 3;
+      const i2 = (off + i) * 2;
+      cPos[i3] = x;
+      cPos[i3 + 1] = y;
+      cPos[i3 + 2] = z;
+      nv.set(x - center.x, (y - center.y) * 0.45, z - center.z).normalize();
+      nv.y += 0.35;
+      nv.normalize();
+      cNorm[i3] = nv.x;
+      cNorm[i3 + 1] = nv.y;
+      cNorm[i3 + 2] = nv.z;
+      cUv[i2] = ua.getX(i);
+      cUv[i2 + 1] = ua.getY(i);
+    }
+    off += pa.count;
+    cp.dispose();
+  }
+  const crownGeo = new THREE.BufferGeometry();
+  crownGeo.setAttribute('position', new THREE.BufferAttribute(cPos, 3));
+  crownGeo.setAttribute('normal', new THREE.BufferAttribute(cNorm, 3));
+  crownGeo.setAttribute('uv', new THREE.BufferAttribute(cUv, 2));
+  crownGeo.computeBoundingSphere();
+
+  const foliageMat = new THREE.MeshStandardMaterial({
+    map: cardTex,
+    color: 0xffffff,
+    alphaTest: 0.42,
+    side: THREE.DoubleSide,
+    roughness: 0.88,
+    metalness: 0.02,
+  });
+  foliageMat.userData.ownedMap = cardTex;
 
   const trunkInst = createInstancedMesh(trunkGeo, trunkMat, trunkMatrices);
-  const lowerInst = createInstancedMesh(lowerConeGeo, foliageMat, lowerCanopyMatrices, foliageColors);
-  const upperInst = createInstancedMesh(upperConeGeo, foliageMat, upperCanopyMatrices, foliageColors);
+  const crownInst = createInstancedMesh(crownGeo, foliageMat, lowerCanopyMatrices, foliageColors);
 
   if (trunkInst) group.add(trunkInst);
-  if (lowerInst) group.add(lowerInst);
-  if (upperInst) group.add(upperInst);
+  if (crownInst) group.add(crownInst);
+  void upperCanopyMatrices;
 
   return group;
 }

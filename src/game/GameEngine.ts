@@ -14,6 +14,7 @@ import { createAtmosphericGodRays, type AtmosphericGodRays } from './volumetrics
 import { applyColorGradePreset, applyPhotoFilter, createColorGradingPass } from './colorGrading';
 import { RivalAI, type RivalTelemetry } from './rivalAI';
 import { WeatherSystem, getWeatherParams } from './weather';
+import { DirectionalSpray } from './spray';
 import {
   AdaptiveQualityController,
   GRAPHICS_PRESETS,
@@ -105,41 +106,157 @@ const ATMOSPHERES: Record<TimeOfDay, AtmospherePreset> = {
   },
 };
 
-function createSkyDome(topColor: number, horizonColor: number): { mesh: THREE.Mesh; uniforms: { uTop: { value: THREE.Color }; uHorizon: { value: THREE.Color } } } {
+interface SkyDomeHandle {
+  mesh: THREE.Mesh;
+  uniforms: {
+    uTop: { value: THREE.Color };
+    uHorizon: { value: THREE.Color };
+    uSunDir: { value: THREE.Vector3 };
+    uSunColor: { value: THREE.Color };
+    uTime: { value: number };
+    uNightFactor: { value: number };
+    uCloudCover: { value: number };
+    uFlash: { value: number };
+  };
+}
+
+function createSkyDome(topColor: number, horizonColor: number): SkyDomeHandle {
   const uniforms = {
     uTop: { value: new THREE.Color(topColor) },
     uHorizon: { value: new THREE.Color(horizonColor) },
+    uSunDir: { value: new THREE.Vector3(-0.6, 0.25, -0.75).normalize() },
+    uSunColor: { value: new THREE.Color(0xffb37a) },
+    uTime: { value: 0 },
+    uNightFactor: { value: 0.65 },
+    uCloudCover: { value: 0.35 },
+    uFlash: { value: 0 },
   };
   const mat = new THREE.ShaderMaterial({
     uniforms,
     side: THREE.BackSide,
     depthWrite: false,
-    vertexShader: `
-      varying vec3 vWorldPos;
+    vertexShader: /* glsl */ `
+      varying vec3 vWorldDir;
       void main() {
         vec4 wp = modelMatrix * vec4(position, 1.0);
-        vWorldPos = wp.xyz;
+        vWorldDir = normalize(position);
         gl_Position = projectionMatrix * viewMatrix * wp;
       }
     `,
-    fragmentShader: `
+    fragmentShader: /* glsl */ `
       uniform vec3 uTop;
       uniform vec3 uHorizon;
-      varying vec3 vWorldPos;
+      uniform vec3 uSunDir;
+      uniform vec3 uSunColor;
+      uniform float uTime;
+      uniform float uNightFactor;
+      uniform float uCloudCover;
+      uniform float uFlash;
+      varying vec3 vWorldDir;
+
+      float skyHash(vec2 p) {
+        p = fract(p * vec2(127.1, 311.7));
+        p += dot(p, p + 34.23);
+        return fract(p.x * p.y);
+      }
+
+      float skyNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(skyHash(i), skyHash(i + vec2(1.0, 0.0)), f.x),
+          mix(skyHash(i + vec2(0.0, 1.0)), skyHash(i + vec2(1.0, 1.0)), f.x),
+          f.y
+        );
+      }
+
+      float skyFbm(vec2 p) {
+        float v = 0.0;
+        float a = 0.5;
+        mat2 rot = mat2(0.8, 0.6, -0.6, 0.8);
+        for (int i = 0; i < 4; i++) {
+          v += a * skyNoise(p);
+          p = rot * p * 2.04 + vec2(17.1, 31.7);
+          a *= 0.5;
+        }
+        return v;
+      }
+
       void main() {
-        float h = clamp(normalize(vWorldPos).y, 0.0, 1.0);
-        vec3 col = mix(uHorizon, uTop, pow(max(0.0001, h), 0.58));
+        vec3 dir = normalize(vWorldDir);
+        float h = clamp(dir.y, 0.0, 1.0);
+        float sunDot = max(0.0, dot(dir, normalize(uSunDir)));
+
+        // Base Rayleigh-style vertical gradient
+        vec3 col = mix(uHorizon, uTop, pow(max(0.0001, h), 0.56));
+
+        // Warm Mie forward scatter horizon band toward sun/moon (#11)
+        float horizonBand = pow(max(0.0001, 1.0 - h), 4.2);
+        float mie = pow(max(0.0001, sunDot), 6.0) * 0.42 + pow(max(0.0001, sunDot), 28.0) * 0.55;
+        col += uSunColor * (horizonBand * pow(max(0.0001, sunDot), 2.4) * 0.52 + mie * (0.65 - uCloudCover * 0.45));
+
+        // Crisp sun/moon disc softened by cloud cover
+        float discVis = 1.0 - smoothstep(0.45, 0.92, uCloudCover);
+        float disc = smoothstep(0.9986, 0.99945, sunDot) * discVis;
+        col += uSunColor * disc * (uNightFactor > 0.8 ? 3.2 : 5.0);
+
+        // Twinkling multi-size stars + faint Milky Way band at night (#19)
+        if (uNightFactor > 0.25 && h > 0.04) {
+          float starFade = smoothstep(0.25, 0.85, uNightFactor) * smoothstep(0.04, 0.24, h) * (1.0 - smoothstep(0.32, 0.78, uCloudCover));
+          vec2 sUv = dir.xz / (h + 0.35) * 85.0;
+          vec2 cell = floor(sUv);
+          vec2 f = fract(sUv) - 0.5;
+          float rnd = skyHash(cell);
+          if (rnd > 0.962) {
+            float twinkle = 0.65 + 0.35 * sin(uTime * (2.2 + rnd * 5.0) + rnd * 61.0);
+            float sz = mix(0.09, 0.22, (rnd - 0.962) / 0.038);
+            float s = smoothstep(sz, 0.0, length(f)) * twinkle;
+            vec3 sCol = mix(vec3(0.75, 0.85, 1.0), vec3(1.0, 0.92, 0.78), skyHash(cell + 13.7));
+            col += sCol * s * starFade * 1.4;
+          }
+          // Subtle tilted Milky Way dust band
+          float band = exp(-pow(max(0.0001, abs(dir.x * 0.68 - dir.z * 0.52 + dir.y * 0.28) * 3.8), 1.6));
+          float mwTex = skyFbm(dir.xz * 4.5 + dir.y * 2.0);
+          col += vec3(0.14, 0.18, 0.28) * band * mwTex * starFade * 0.45;
+        }
+
+        // Layered drifting FBM clouds lit on sun side, darker overcast bellies in rain/storm (#12)
+        if (dir.y > 0.015) {
+          vec2 cloudUv = dir.xz / (dir.y + 0.18) * 1.35 + vec2(uTime * 0.012, uTime * 0.005);
+          float c1 = skyFbm(cloudUv);
+          float c2 = skyFbm(cloudUv * 1.85 + vec2(4.2, -2.7) + uTime * 0.007);
+          float threshold = mix(0.64, 0.28, clamp(uCloudCover, 0.0, 1.0));
+          float density = smoothstep(threshold, threshold + 0.34, c1 * 0.7 + c2 * 0.3);
+          float cAlpha = density * smoothstep(0.015, 0.22, dir.y) * mix(0.72, 0.94, uCloudCover);
+
+          // Sample offset toward sun for lit cloud edges / shadowed undersides
+          vec2 sunStep = normalize(uSunDir.xz + vec2(0.001, 0.0)) * 0.22;
+          float cLit = clamp(c1 - skyFbm(cloudUv + sunStep) + 0.52, 0.0, 1.0);
+          vec3 cloudShadow = mix(uTop * 0.58, uHorizon * 0.46, 0.45) * mix(1.0, 0.55, uCloudCover);
+          vec3 cloudBright = mix(uHorizon * 1.08, uSunColor * 1.15, 0.52 + 0.35 * pow(max(0.0001, sunDot), 3.0));
+          vec3 cloudCol = mix(cloudShadow, cloudBright, smoothstep(0.28, 0.85, cLit));
+          // Subtle silver lining near sun
+          cloudCol += uSunColor * pow(max(0.0001, sunDot), 8.0) * (1.0 - density * 0.65) * 0.35;
+          col = mix(col, cloudCol, cAlpha);
+        }
+
+        // Lightning sheet glow illuminates storm clouds momentarily
+        if (uFlash > 0.001) {
+          col += vec3(0.55, 0.72, 1.0) * uFlash * (0.28 + 0.45 * (1.0 - h));
+        }
+
         gl_FragColor = vec4(col, 1.0);
       }
     `,
   });
-  const mesh = new THREE.Mesh(new THREE.SphereGeometry(980, 24, 16), mat);
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(980, 32, 20), mat);
   return { mesh, uniforms };
 }
 
 /**
  * Procedural outdoor Japanese mountain HDR environment scene baked into PMREM per TimeOfDay.
- * Gives car clearcoat, glass, chrome and wet tarmac natural sky/horizon/sodium-lamp bounce reflections.
+ * Gives car clearcoat, glass, chrome and wet tarmac natural sky/horizon/mountain/sodium reflections.
  */
 function createSkyEnvironmentScene(atm: AtmospherePreset): THREE.Scene {
   const envScene = new THREE.Scene();
@@ -175,6 +292,26 @@ function createSkyEnvironmentScene(atm: AtmospherePreset): THREE.Scene {
     `,
   });
   envScene.add(new THREE.Mesh(new THREE.SphereGeometry(40, 24, 16), domeMat));
+
+  // Dark undulating Hakone mountain ridge horizon ribbon for realistic door/fender reflections (#35, #40)
+  const ridgeGeo = new THREE.CylinderGeometry(32, 32, 6.2, 48, 1, true);
+  const rp = ridgeGeo.attributes.position;
+  for (let i = 0; i < rp.count; i++) {
+    const y = rp.getY(i);
+    if (y > 0) {
+      const a = Math.atan2(rp.getZ(i), rp.getX(i));
+      const crest = Math.sin(a * 5.0 + 0.4) * 1.35 + Math.cos(a * 9.0 - 0.8) * 0.65 + Math.sin(a * 17.0) * 0.25;
+      rp.setY(i, y + crest);
+    }
+  }
+  ridgeGeo.computeVertexNormals();
+  const ridgeMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(atm.hemiGround).multiplyScalar(atm.nightFactor > 0.7 ? 0.55 : 0.7),
+    side: THREE.BackSide,
+  });
+  const ridgeMesh = new THREE.Mesh(ridgeGeo, ridgeMat);
+  ridgeMesh.position.y = -0.8;
+  envScene.add(ridgeMesh);
 
   // Crisp studio-like sky highlight strips (simulate bright cloud deck + passing highway sodium lamps)
   const softboxGeo = new THREE.PlaneGeometry(18, 4);
@@ -313,6 +450,8 @@ export class GameEngine {
   private colorGradePass: ShaderPass | null = null;
   private godRays: AtmosphericGodRays;
   private weatherSystem: WeatherSystem;
+  private wheelSpray: DirectionalSpray;
+  private _sunDirTmp = new THREE.Vector3();
   private rivalAI: RivalAI;
   private rivalTel: RivalTelemetry;
   private baseBloomStrength = 0.44;
@@ -572,6 +711,9 @@ export class GameEngine {
     this.weatherSystem.setWeather(this.weather);
     this.weatherSystem.setQuality(this.graphicsQuality);
     this.scene.add(this.weatherSystem.group);
+
+    this.wheelSpray = new DirectionalSpray(this.isMobile ? 180 : 360);
+    this.scene.add(this.wheelSpray.mesh);
 
     this.carRig = createCarModel(this.carId, this.textures, this.tuning, this.maxAnisotropy, this.isSoftwareGl);
     this.scene.add(this.carRig.root);
@@ -1250,13 +1392,25 @@ export class GameEngine {
 
     const skyTop = new THREE.Color(p.skyTop).lerp(new THREE.Color(wp.cloudTint), wp.mistFactor * 0.45);
     const skyHorizon = new THREE.Color(p.skyHorizon).lerp(new THREE.Color(wp.cloudTint || p.fogColor), wp.mistFactor * 0.52);
+    this._sunDirTmp.set(p.sunPos[0], p.sunPos[1], p.sunPos[2]).normalize();
     this.skyDome.uniforms.uTop.value.copy(skyTop);
     this.skyDome.uniforms.uHorizon.value.copy(skyHorizon);
+    this.skyDome.uniforms.uSunDir.value.copy(this._sunDirTmp);
+    this.skyDome.uniforms.uSunColor.value.setHex(p.sunColor);
+    this.skyDome.uniforms.uNightFactor.value = p.nightFactor;
+    this.skyDome.uniforms.uCloudCover.value = Math.min(1, 0.28 + wp.mistFactor * 0.45 + wp.rainIntensity * 0.42);
+    this.track.setSunDir(this._sunDirTmp);
+    this.track.setWetness(Math.max(tod === 'midnight' ? 0.62 : tod === 'dusk' ? 0.42 : 0.16, wp.wetness));
     if (this.scene.fog instanceof THREE.FogExp2) {
       const vd = getViewDistanceParams(this.graphicsSettings.viewDistance);
       this.scene.fog.color.setHex(p.fogColor).lerp(new THREE.Color(0x283344), wp.mistFactor * 0.35);
       this.scene.fog.density = p.fogDensity * wp.fogMult * vd.fogMult;
     }
+    this.wheelSpray.setAtmosphere(
+      p.sunPos,
+      p.sunColor,
+      this.scene.fog instanceof THREE.FogExp2 ? this.scene.fog.color.getHex() : p.fogColor
+    );
     this.sunLight.color.setHex(p.sunColor);
     this.sunLight.intensity = p.sunIntensity * wp.sunDim;
     this.rimLight.color.setHex(tod === 'dawn' ? 0xc2d8ff : tod === 'midnight' ? 0x6ea0f5 : 0x9ec5ff);
@@ -1597,8 +1751,12 @@ export class GameEngine {
         while (this.smokeAccum >= 1) {
           this.smokeAccum -= 1;
           if (wp.rainIntensity > 0.4 && Math.random() < 0.55) {
-            this.effects.spawnRainSpray(this._rearL, this.state.velocity, this.state.slipRatio);
-            this.effects.spawnRainSpray(this._rearR, this.state.velocity, this.state.slipRatio);
+            this.wheelSpray.emit(this._rearL, this.state.velocity, 0.75 + this.state.slipRatio * 0.7, 0.95);
+            this.wheelSpray.emit(this._rearR, this.state.velocity, 0.75 + this.state.slipRatio * 0.7, 0.95);
+            if (Math.random() < 0.45) {
+              this.effects.spawnRainSpray(this._rearL, this.state.velocity, this.state.slipRatio);
+              this.effects.spawnRainSpray(this._rearR, this.state.velocity, this.state.slipRatio);
+            }
           } else if (onPaved) {
             this.effects.spawnSmoke(this._rearL, this.state.velocity, this.state.slipRatio);
             this.effects.spawnSmoke(this._rearR, this.state.velocity, this.state.slipRatio);
@@ -1617,24 +1775,25 @@ export class GameEngine {
         }
       }
 
-      // Rooster-tail wet spray at speed in rain/storm even when driving straight
-      if (wp.rainIntensity > 0.4 && this.state.speedKmh > 40 && !this.inTunnel) {
+      // Rooster-tail torn-wisp wet spray at speed in rain/storm even when driving straight
+      if (wp.rainIntensity > 0.4 && this.state.speedKmh > 38 && !this.inTunnel) {
         this.photoSmokeAccum += dt * (wp.rainIntensity * 14 * Math.min(1.5, this.state.speedKmh / 100));
         while (this.photoSmokeAccum >= 1) {
           this.photoSmokeAccum -= 1;
-          this.effects.spawnRainSpray(this._rearL, this.state.velocity, 0.55);
-          this.effects.spawnRainSpray(this._rearR, this.state.velocity, 0.55);
+          const spAmt = 0.65 + Math.min(0.85, this.state.speedKmh / 140);
+          this.wheelSpray.emit(this._rearL, this.state.velocity, spAmt, 0.85);
+          this.wheelSpray.emit(this._rearR, this.state.velocity, spAmt, 0.85);
         }
       }
 
-      // Rival smoke / rain spray
+      // Rival smoke / torn-wisp rain spray
       if (this.rivalTel.active && (this.rivalTel.isDrifting || (wp.rainIntensity > 0.4 && !this.inTunnel))) {
-        this.rivalSmokeAccum += dt * (this.rivalTel.isDrifting ? 14 : 6);
+        this.rivalSmokeAccum += dt * (this.rivalTel.isDrifting ? 14 : 7);
         while (this.rivalSmokeAccum >= 1) {
           this.rivalSmokeAccum -= 1;
           if (wp.rainIntensity > 0.4) {
-            this.effects.spawnRainSpray(this.rivalTel.rearL, this.rivalTel.velocity, this.rivalTel.slipRatio + 0.35);
-            this.effects.spawnRainSpray(this.rivalTel.rearR, this.rivalTel.velocity, this.rivalTel.slipRatio + 0.35);
+            this.wheelSpray.emit(this.rivalTel.rearL, this.rivalTel.velocity, 0.75 + this.rivalTel.slipRatio * 0.5, 0.85);
+            this.wheelSpray.emit(this.rivalTel.rearR, this.rivalTel.velocity, 0.75 + this.rivalTel.slipRatio * 0.5, 0.85);
           } else {
             this.effects.spawnSmoke(this.rivalTel.rearL, this.rivalTel.velocity, this.rivalTel.slipRatio);
             this.effects.spawnSmoke(this.rivalTel.rearR, this.rivalTel.velocity, this.rivalTel.slipRatio);
@@ -1643,6 +1802,7 @@ export class GameEngine {
       }
 
       this.effects.update(dt, this.state.position);
+      this.wheelSpray.update(dt);
       this.weatherSystem.update(dt, this.state.position, this.state.velocity, this.inTunnel, () => {
         this.audio.playThunder();
       });
@@ -1650,6 +1810,8 @@ export class GameEngine {
 
     // Lightning flash boosts directional sun + sky momentarily during storm
     const flash = this.weatherSystem.lightningFlash;
+    this.skyDome.uniforms.uTime.value = this.elapsedTime;
+    this.skyDome.uniforms.uFlash.value = flash;
     this.sunLight.intensity = atm.sunIntensity * wp.sunDim + flash * 5.8;
     this.hemiLight.intensity = atm.hemiIntensity * (0.7 + wp.sunDim * 0.3) + flash * 2.2;
 
@@ -1814,6 +1976,9 @@ export class GameEngine {
           this.colorGradePass.uniforms.uTime.value = this.elapsedTime;
           this.colorGradePass.uniforms.uNitroSurge.value = this.currentNitroSurge;
           this.colorGradePass.uniforms.uMotionBlur.value = speedBlur;
+          this.colorGradePass.uniforms.uRainLens.value =
+            this.inTunnel || this.photoMode ? 0 : Math.min(1, wp.rainIntensity * 0.95);
+          this.colorGradePass.uniforms.uNightEye.value = this.photoMode ? 0 : atm.nightFactor * 0.85;
         }
         this.composer.render();
       } catch {
@@ -1959,8 +2124,14 @@ export class GameEngine {
     const vy = vib > 0 ? Math.cos(this.elapsedTime * 58) * vib : 0;
     this.camera.position.set(this.camPos.x + sx + vx, this.camPos.y + sy + vy, this.camPos.z);
     this.camera.lookAt(this.camTarget);
-    if (this.phase === 'playing' && this.cameraMode === 'drift' && !this.isGaragePreview) {
-      this.camera.rotation.z += THREE.MathUtils.clamp(-this.state.slipAngleRad * 0.08, -0.06, 0.06);
+    if (this.phase === 'playing' && !this.photoMode && !this.isGaragePreview) {
+      // Subtle organic handheld camera breathing micro-sway (#85 A camera held by someone)
+      const spBreath = 0.0022 + Math.min(1, this.state.speedKmh / 160) * 0.0028;
+      this.camera.rotation.z += Math.sin(this.elapsedTime * 1.37) * spBreath + Math.sin(this.elapsedTime * 2.91) * spBreath * 0.4;
+      this.camera.rotation.x += Math.sin(this.elapsedTime * 1.73 + 0.8) * spBreath * 0.6;
+      if (this.cameraMode === 'drift') {
+        this.camera.rotation.z += THREE.MathUtils.clamp(-this.state.slipAngleRad * 0.08, -0.06, 0.06);
+      }
     }
     void this._v3;
   }
@@ -2038,6 +2209,7 @@ export class GameEngine {
     this.composer?.dispose();
     this.godRays.dispose();
     this.weatherSystem.dispose();
+    this.wheelSpray.dispose();
     this.lakeReflector.dispose();
     this.roadReflector.dispose();
     this.cubeRT?.dispose();
