@@ -212,10 +212,10 @@ export function buildSculptedBodyShell(carId: CarId, spec: CarSpec, wheelRadius:
   const rearZ = spec.wheelBase * 0.5;
   const baseHalfW = spec.width * 0.5;
 
-  const numZ = 48;
-  // Cross-section ring parameterization: 28 points going COUNTER-CLOCKWISE when viewed from +Z (rear toward front):
-  // bottom-center -> bottom-right -> wheel-arch/lower-flank -> mid-belly -> upper-shoulder -> top-deck-right -> top-center -> left mirror
-  const ringPts = 28;
+  const numZ = 64;
+  // Cross-section ring parameterization: 40 points going CCW when viewed from +Z:
+  // bottom-center -> flat floor -> rocker undercut -> sculpted door cove -> crisp shoulder crease -> tumblehome -> deck/hood/power-dome -> left mirror
+  const ringPts = 40;
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
@@ -223,12 +223,12 @@ export function buildSculptedBodyShell(carId: CarId, spec: CarSpec, wheelRadius:
   const getStation = (u: number): BodyStation => {
     const z = lerp(-halfL, halfL, u);
     const ws = sampleCurve(p.widthScale, u);
-    const frontBump = Math.exp(-Math.pow((z - frontZ) / (wheelRadius * 1.65), 2)) * p.frontHaunch;
-    const rearBump = Math.exp(-Math.pow((z - rearZ) / (wheelRadius * 1.75), 2)) * p.rearHaunch;
-    const waist = Math.exp(-Math.pow(z / (spec.wheelBase * 0.36), 2)) * p.waistPinch;
+    const frontBump = Math.exp(-Math.pow((z - frontZ) / (wheelRadius * 1.62), 2)) * p.frontHaunch;
+    const rearBump = Math.exp(-Math.pow((z - rearZ) / (wheelRadius * 1.72), 2)) * p.rearHaunch;
+    const waist = Math.exp(-Math.pow(z / (spec.wheelBase * 0.34), 2)) * p.waistPinch;
     const halfWMid = baseHalfW * ws + frontBump + rearBump - waist;
-    const halfWBot = halfWMid * 0.91 - (u < 0.08 || u > 0.92 ? 0.05 : 0.0);
-    const halfWTop = halfWMid - p.tumblehome * (0.45 + 0.55 * smoothstep(0.0, 0.25, u) * smoothstep(1.0, 0.85, u));
+    const halfWBot = halfWMid * 0.895 - (u < 0.08 || u > 0.92 ? 0.055 : 0.0);
+    const halfWTop = halfWMid - p.tumblehome * (0.42 + 0.58 * smoothstep(0.0, 0.24, u) * smoothstep(1.0, 0.84, u));
     return {
       halfWBot,
       halfWMid,
@@ -240,10 +240,9 @@ export function buildSculptedBodyShell(carId: CarId, spec: CarSpec, wheelRadius:
     };
   };
 
-  // Compute wheel-arch cutout tuck & lift at a given longitudinal z
   const wheelArchAt = (z: number): number => {
     let best = 0;
-    const archR = wheelRadius + 0.09;
+    const archR = wheelRadius + 0.092;
     for (const wz of [frontZ, rearZ]) {
       const dz = Math.abs(z - wz);
       if (dz < archR) {
@@ -261,62 +260,69 @@ export function buildSculptedBodyShell(carId: CarId, spec: CarSpec, wheelRadius:
     const archLift = wheelArchAt(zBase);
     const yMid = lerp(st.yBot, st.yShoulder, 0.52);
 
-    // Build half-profile from bottom center (0) -> right side -> top center (14)
-    const halfCount = ringPts / 2;
+    // Subtle sculpted door cove / aero side scallop between front and rear axles
+    const doorMask = smoothstep(0.18, 0.32, u) * smoothstep(0.78, 0.62, u);
+    // Crisp automotive shoulder crease light-line running along flank
+    const creaseStrength = carId === 'rx7' ? 0.022 : carId === 'r34' ? 0.032 : 0.028;
+
+    const halfCount = ringPts / 2; // 20
     const sideX: number[] = [];
     const sideY: number[] = [];
 
     for (let k = 0; k <= halfCount; k++) {
       let x = 0;
       let y = 0;
-      if (k <= 2) {
-        // Flat underbody floor pan
-        const t = k / 2;
-        x = st.halfWBot * t * 0.92;
-        y = st.yBot;
-      } else if (k <= 5) {
-        // Lower flank / sculpted rocker bevel up to belly line (carved inward smoothly inside wheel arches)
-        const t = (k - 2) / 3;
+      if (k <= 3) {
+        // Flat underbody floor pan with subtle diffuser kick near tail
+        const t = k / 3;
+        x = st.halfWBot * t * 0.9;
+        const rearKick = u > 0.88 ? smoothstep(0.88, 1.0, u) * 0.055 : 0;
+        y = st.yBot + rearKick;
+      } else if (k <= 8) {
+        // Sculpted rocker undercut curving out cleanly into muscular lower haunch
+        const t = (k - 3) / 5;
         const bulge = Math.sin(t * Math.PI * 0.5);
-        x = lerp(st.halfWBot * 0.92, st.halfWMid, bulge);
-        y = lerp(st.yBot, yMid, Math.pow(t, 0.88));
+        const cove = -Math.sin(t * Math.PI) * doorMask * (carId === 'rx7' ? 0.042 : 0.028);
+        x = lerp(st.halfWBot * 0.9, st.halfWMid, Math.pow(bulge, 0.92)) + cove;
+        y = lerp(st.yBot, yMid, Math.pow(t, 0.86));
         if (archLift > 0) {
-          const cutY = wheelRadius + 0.02 + archLift * 0.92;
+          const cutY = wheelRadius + 0.022 + archLift * 0.93;
           if (y < cutY) {
-            const blend = smoothstep(0.0, 0.08, cutY - y);
-            x -= blend * 0.14;
-            y = lerp(y, cutY, blend * 0.72);
+            const blend = smoothstep(0.0, 0.09, cutY - y);
+            x -= blend * 0.145;
+            y = lerp(y, cutY, blend * 0.74);
           }
         }
-      } else if (k <= 9) {
-        // Sculpted muscular door / fender swell curving inward toward beltline (tumblehome!)
-        const t = (k - 5) / 4;
-        const swell = Math.sin(t * Math.PI) * 0.032;
-        x = lerp(st.halfWMid, st.halfWTop, Math.pow(t, 1.35)) + swell;
+      } else if (k <= 13) {
+        // Muscular door / fender swell with crisp upper shoulder crease & tumblehome
+        const t = (k - 8) / 5;
+        const swell = Math.sin(t * Math.PI) * 0.036;
+        const sharpCrease = t === 0.6 ? creaseStrength : t === 0.8 ? creaseStrength * 0.6 : 0;
+        x = lerp(st.halfWMid, st.halfWTop, Math.pow(t, 1.38)) + swell + sharpCrease;
         y = lerp(yMid, st.yShoulder, Math.sin(t * Math.PI * 0.5));
         if (archLift > 0) {
-          const cutY = wheelRadius + 0.02 + archLift * 0.96;
+          const cutY = wheelRadius + 0.022 + archLift * 0.97;
           if (y < cutY) {
-            const blend = smoothstep(0.0, 0.08, cutY - y);
-            x -= blend * 0.07;
+            const blend = smoothstep(0.0, 0.09, cutY - y);
+            x -= blend * 0.075;
           }
         }
       } else {
-        // Curved top deck / hood / fender crown humps -> centerline power dome
-        const t = (k - 9) / (halfCount - 9); // 0 at outer shoulder, 1 at center
+        // Rounded top shoulder chamfer -> fender crown humps -> hood power dome
+        const t = (k - 13) / (halfCount - 13); // 0 at outer shoulder, 1 at center
         const xn = 1 - t;
         x = st.halfWTop * xn;
-        const dome = u < 0.36 ? Math.max(0, 1 - xn * xn * 5.2) * 0.028 * smoothstep(0.05, 0.22, u) : 0;
-        const hump = smoothstep(0.45, 0.9, xn) * st.fenderCrown;
-        y = lerp(st.yCenter + dome, st.yShoulder, xn * xn * 0.85) + hump;
+        const dome = u < 0.38 ? Math.max(0, 1 - xn * xn * 5.0) * 0.032 * smoothstep(0.05, 0.22, u) : 0;
+        const hump = smoothstep(0.42, 0.9, xn) * st.fenderCrown;
+        const rollEdge = Math.sin(t * Math.PI * 0.5);
+        y = lerp(st.yShoulder, st.yCenter + dome, rollEdge * rollEdge) + hump;
       }
       sideX.push(x);
       sideY.push(y);
     }
 
-    // Emit full closed ring: bottom center (0) -> right side -> top center (halfCount) -> left side -> back near bottom center (ringPts-1)
-    const endBlendFront = smoothstep(0.16, 0.0, u);
-    const endBlendRear = smoothstep(0.84, 1.0, u);
+    const endBlendFront = smoothstep(0.18, 0.0, u);
+    const endBlendRear = smoothstep(0.82, 1.0, u);
     for (let j = 0; j < ringPts; j++) {
       let px = 0;
       let py = 0;
@@ -329,31 +335,26 @@ export function buildSculptedBodyShell(carId: CarId, spec: CarSpec, wheelRadius:
         py = sideY[m];
       }
       const xn = clamp(Math.abs(px) / Math.max(0.1, baseHalfW), 0, 1);
-      // Curved planform wrap at nose and tail!
       const zWrap =
         endBlendFront * p.noseWrap * xn * xn -
         endBlendRear * p.tailWrap * xn * xn;
       const pz = zBase + zWrap;
 
       positions.push(px, py, pz);
-      // Continuous planar wrap UVs so racing stripes run front-to-back seamlessly & side slashes wrap cleanly
       const uvU = 0.5 + (px / spec.width) * 0.86;
       const uvV = (pz + halfL) / spec.length;
       uvs.push(uvU, uvV);
     }
   }
 
-  // Connect adjacent station rings with outward-facing CCW winding
-  for (let iz = 0; iz < numZ; iz++) {
-    const r0 = iz * ringPts;
-    const r1 = (iz + 1) * ringPts;
+  // Smooth multi-ring rounded nose/tail bumper closure (eliminates pinched single-vertex end fan!)
+  const connectRings = (r0: number, r1: number) => {
     for (let j = 0; j < ringPts; j++) {
       const jn = (j + 1) % ringPts;
       const a = r0 + j;
       const b = r0 + jn;
       const c = r1 + jn;
       const d = r1 + j;
-      // Check triangle normal direction from cross-section center (0, 0.52, zMid)
       const ax = positions[a * 3], ay = positions[a * 3 + 1], az = positions[a * 3 + 2];
       const bx = positions[b * 3], by = positions[b * 3 + 1], bz = positions[b * 3 + 2];
       const cx = positions[c * 3], cy = positions[c * 3 + 1], cz = positions[c * 3 + 2];
@@ -361,36 +362,60 @@ export function buildSculptedBodyShell(carId: CarId, spec: CarSpec, wheelRadius:
       const ny = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
       const nz = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
       const outX = (ax + bx + cx) / 3;
-      const outY = (ay + by + cy) / 3 - 0.5;
-      if (nx * outX + ny * outY + nz * 0 >= 0) {
+      const outY = (ay + by + cy) / 3 - 0.45;
+      const outZ = (az + bz + cz) / 3;
+      // Bias normal check slightly toward longitudinal end when closing nose/tail
+      const endBias = Math.abs(outZ) > halfL * 0.96 ? nz * Math.sign(outZ) * 0.65 : 0;
+      if (nx * outX + ny * outY + endBias >= 0) {
         indices.push(a, b, c, a, c, d);
       } else {
         indices.push(a, c, b, a, d, c);
       }
     }
+  };
+
+  for (let iz = 0; iz < numZ; iz++) {
+    connectRings(iz * ringPts, (iz + 1) * ringPts);
   }
 
-  // Watertight front cap (iz = 0, facing -Z) & rear cap (iz = numZ, facing +Z)
-  const addEndCap = (ringIdx: number, facePositiveZ: boolean) => {
-    const base = ringIdx * ringPts;
+  const addRoundedEndClosure = (edgeRingIdx: number, facePositiveZ: boolean) => {
+    const dir = facePositiveZ ? 1 : -1;
+    let prevBase = edgeRingIdx * ringPts;
     let sumY = 0;
     let sumZ = 0;
     for (let j = 0; j < ringPts; j++) {
-      sumY += positions[(base + j) * 3 + 1];
-      sumZ += positions[(base + j) * 3 + 2];
+      sumY += positions[(prevBase + j) * 3 + 1];
+      sumZ += positions[(prevBase + j) * 3 + 2];
     }
-    const centerIdx = positions.length / 3;
     const cy = sumY / ringPts;
-    const cz = sumZ / ringPts + (facePositiveZ ? 0.028 : -0.028);
-    positions.push(0, cy, cz);
-    uvs.push(0.5, facePositiveZ ? 1 : 0);
+    const baseZ = sumZ / ringPts;
 
+    // 2 smooth chamfered wrap rings before closing center
+    const steps: readonly (readonly [number, number])[] = [
+      [0.78, 0.022],
+      [0.42, 0.042],
+    ];
+    for (const [scale, zPush] of steps) {
+      const nextBase = positions.length / 3;
+      for (let j = 0; j < ringPts; j++) {
+        const px = positions[(edgeRingIdx * ringPts + j) * 3] * scale;
+        const py = lerp(cy, positions[(edgeRingIdx * ringPts + j) * 3 + 1], scale);
+        const pz = lerp(baseZ, positions[(edgeRingIdx * ringPts + j) * 3 + 2], scale) + dir * zPush;
+        positions.push(px, py, pz);
+        uvs.push(0.5 + (px / spec.width) * 0.86, facePositiveZ ? 1 : 0);
+      }
+      connectRings(prevBase, nextBase);
+      prevBase = nextBase;
+    }
+
+    const centerIdx = positions.length / 3;
+    positions.push(0, cy, baseZ + dir * 0.052);
+    uvs.push(0.5, facePositiveZ ? 1 : 0);
     for (let j = 0; j < ringPts; j++) {
-      const a = base + j;
-      const b = base + ((j + 1) % ringPts);
+      const a = prevBase + j;
+      const b = prevBase + ((j + 1) % ringPts);
       const ax = positions[a * 3], ay = positions[a * 3 + 1];
       const bx = positions[b * 3], by = positions[b * 3 + 1];
-      // 2D cross product in XY plane gives sign of Z normal
       const crossZ = (bx - ax) * (cy - ay) - (by - ay) * (0 - ax);
       if ((facePositiveZ && crossZ >= 0) || (!facePositiveZ && crossZ < 0)) {
         indices.push(a, b, centerIdx);
@@ -400,8 +425,8 @@ export function buildSculptedBodyShell(carId: CarId, spec: CarSpec, wheelRadius:
     }
   };
 
-  addEndCap(0, false);
-  addEndCap(numZ, true);
+  addRoundedEndClosure(0, false);
+  addRoundedEndClosure(numZ, true);
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -413,51 +438,50 @@ export function buildSculptedBodyShell(carId: CarId, spec: CarSpec, wheelRadius:
   return geo;
 }
 
-/** Builds all 4 sculpted widebody overfender arch lips merged into a single draw call */
+/** Builds all 4 sculpted widebody overfender arch lips with rolled outer edges (32x8 smooth curvature) */
 export function buildSculptedFenderFlares(carId: CarId, spec: CarSpec, wheelRadius: number): THREE.BufferGeometry {
   const frontZ = -spec.wheelBase * 0.5;
   const rearZ = spec.wheelBase * 0.5;
   const archR = wheelRadius + 0.088;
-  const flareOut = carId === 'rx7' ? 0.085 : carId === 'r34' ? 0.068 : 0.048;
+  const flareOut = carId === 'rx7' ? 0.092 : carId === 'r34' ? 0.074 : 0.052;
   const halfW = spec.width * 0.5;
 
   const parts: THREE.BufferGeometry[] = [];
-  const segArc = 20;
-  const segProfile = 5;
+  const segArc = 32;
+  const segProfile = 8;
 
   for (const wz of [frontZ, rearZ]) {
     const isRear = wz > 0;
-    const widthBoost = isRear ? 0.025 : 0;
+    const widthBoost = isRear ? 0.028 : 0;
     for (const side of [-1, 1] as const) {
       const pos: number[] = [];
       const uvs: number[] = [];
       const idx: number[] = [];
 
-      const innerX = side * (halfW - 0.14);
+      const innerX = side * (halfW - 0.145);
       const outerXBase = side * (halfW + 0.015 + widthBoost);
 
       for (let i = 0; i <= segArc; i++) {
         const t = i / segArc;
-        const ang = lerp(-0.12, Math.PI + 0.12, t);
+        const ang = lerp(-0.14, Math.PI + 0.14, t);
         const cz = wz + Math.cos(ang) * archR;
         const cy = wheelRadius + 0.025 + Math.sin(ang) * archR;
-        // Taper smoothly into bumper/sill at front & rear ends of the arch
         const taper = Math.sin(t * Math.PI);
-        const thick = 0.055 + taper * 0.032;
-        const lipX = outerXBase + side * flareOut * (0.45 + 0.55 * taper);
+        const thick = 0.058 + taper * 0.036;
+        const lipX = outerXBase + side * flareOut * (0.42 + 0.58 * taper);
 
         for (let j = 0; j <= segProfile; j++) {
-          const s = j / segProfile; // 0 = inner wheel-well return, 1 = upper body blend
+          const s = j / segProfile;
           let x = 0;
           let rOff = 0;
-          if (s <= 0.35) {
-            const k = s / 0.35;
-            x = lerp(innerX, lipX, k);
-            rOff = -0.008 + k * 0.01;
+          if (s <= 0.34) {
+            const k = s / 0.34;
+            x = lerp(innerX, lipX, Math.sin(k * Math.PI * 0.5));
+            rOff = -0.012 + k * 0.014;
           } else {
-            const k = (s - 0.35) / 0.65;
-            x = lerp(lipX, outerXBase - side * 0.09, k * k);
-            rOff = lerp(0.002, thick * 1.15, Math.sin(k * Math.PI * 0.5));
+            const k = (s - 0.34) / 0.66;
+            x = lerp(lipX, outerXBase - side * 0.1, k * k);
+            rOff = lerp(0.002, thick * 1.18, Math.sin(k * Math.PI * 0.5));
           }
           const pz = cz + Math.cos(ang) * rOff;
           const py = cy + Math.sin(ang) * rOff;
@@ -495,6 +519,40 @@ export function buildSculptedFenderFlares(carId: CarId, spec: CarSpec, wheelRadi
   return merged;
 }
 
+/** Builds merged anodized overfender pocket rivets (1 draw call across all 4 arches!) */
+export function buildOverfenderRivets(carId: CarId, spec: CarSpec, wheelRadius: number): THREE.BufferGeometry {
+  const frontZ = -spec.wheelBase * 0.5;
+  const rearZ = spec.wheelBase * 0.5;
+  const archR = wheelRadius + 0.145;
+  const halfW = spec.width * 0.5;
+  const flareOut = carId === 'rx7' ? 0.068 : carId === 'r34' ? 0.052 : 0.036;
+  const parts: THREE.BufferGeometry[] = [];
+  const boltBase = new THREE.CylinderGeometry(0.0085, 0.0095, 0.014, 8);
+  boltBase.rotateZ(Math.PI / 2);
+
+  for (const wz of [frontZ, rearZ]) {
+    const isRear = wz > 0;
+    const widthBoost = isRear ? 0.024 : 0;
+    for (const side of [-1, 1] as const) {
+      for (let i = 0; i <= 6; i++) {
+        const t = lerp(0.14, 0.86, i / 6);
+        const ang = lerp(0, Math.PI, t);
+        const taper = Math.sin(t * Math.PI);
+        const bx = side * (halfW + 0.01 + widthBoost + flareOut * (0.34 + 0.46 * taper));
+        const by = wheelRadius + 0.025 + Math.sin(ang) * archR;
+        const bz = wz + Math.cos(ang) * archR;
+        const g = boltBase.clone();
+        g.translate(bx, by, bz);
+        parts.push(g);
+      }
+    }
+  }
+  boltBase.dispose();
+  const merged = safeMerge(parts);
+  for (const p of parts) p.dispose();
+  return merged;
+}
+
 /** Builds a sleek, curved wrap-around coupe greenhouse canopy with genuine fastback slope & tumblehome */
 export function buildSculptedGreenhouse(carId: CarId, spec: CarSpec): THREE.BufferGeometry {
   const halfWBase = spec.width * 0.5 - (carId === 'rx7' ? 0.16 : 0.14);
@@ -505,8 +563,8 @@ export function buildSculptedGreenhouse(carId: CarId, spec: CarSpec): THREE.Buff
       ? { zFront: -0.96, zRoofF: -0.22, zRoofR: 0.74, zRear: 1.48, yBase: 0.86, yRoof: 1.29, roofPinch: 0.16 }
       : { zFront: -0.86, zRoofF: -0.18, zRoofR: 0.96, zRear: 1.62, yBase: 0.8, yRoof: 1.27, roofPinch: 0.14 };
 
-  const numZ = 22;
-  const numU = 18;
+  const numZ = 32;
+  const numU = 26;
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
@@ -575,8 +633,8 @@ export function buildSculptedRoofPanel(carId: CarId, spec: CarSpec): THREE.Buffe
       ? { z0: -0.26, z1: 0.78, y: 1.298, bubble: 0.012 }
       : { z0: -0.22, z1: 0.98, y: 1.278, bubble: 0.01 };
 
-  const segX = 12;
-  const segZ = 8;
+  const segX = 18;
+  const segZ = 14;
   const positions: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
@@ -1125,6 +1183,455 @@ export function buildLouveredHoodVent(): THREE.BufferGeometry {
     slat.rotateX(0.42);
     slat.translate(0, 0.016, i * 0.068);
     parts.push(slat);
+  }
+  const merged = safeMerge(parts);
+  for (const g of parts) g.dispose();
+  return merged;
+}
+
+/** Builds flush gloss-black rubber windshield & side-window trim molding around the greenhouse */
+export function buildWindowTrimFrame(carId: CarId, spec: CarSpec): THREE.BufferGeometry {
+  const halfWBase = spec.width * 0.5 - (carId === 'rx7' ? 0.158 : 0.138);
+  const cfg =
+    carId === 'rx7'
+      ? { zFront: -0.92, zRoofF: -0.18, zRoofR: 0.62, zRear: 1.56, yBase: 0.77, yRoof: 1.19, roofPinch: 0.19 }
+      : carId === 'r34'
+      ? { zFront: -0.96, zRoofF: -0.22, zRoofR: 0.74, zRear: 1.48, yBase: 0.86, yRoof: 1.29, roofPinch: 0.16 }
+      : { zFront: -0.86, zRoofF: -0.18, zRoofR: 0.96, zRear: 1.62, yBase: 0.8, yRoof: 1.27, roofPinch: 0.14 };
+
+  const parts: THREE.BufferGeometry[] = [];
+  // Beltline rubber weatherstrip rail along both doors/quarters
+  for (const side of [-1, 1] as const) {
+    const beltCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(side * (halfWBase * 0.84), cfg.yBase + 0.008, cfg.zFront + 0.04),
+      new THREE.Vector3(side * (halfWBase * 0.95), cfg.yBase + 0.012, (cfg.zFront + cfg.zRear) * 0.48),
+      new THREE.Vector3(side * (halfWBase * 0.76), cfg.yBase + 0.01, cfg.zRear - 0.04),
+    ]);
+    parts.push(new THREE.TubeGeometry(beltCurve, 14, 0.018, 6, false));
+
+    // Curved upper roof rain-gutter molding connecting A-pillar to C-pillar
+    const dripCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(side * (halfWBase - cfg.roofPinch + 0.012), cfg.yRoof + 0.012, cfg.zRoofF + 0.01),
+      new THREE.Vector3(side * (halfWBase - cfg.roofPinch + 0.016), cfg.yRoof + 0.032, (cfg.zRoofF + cfg.zRoofR) * 0.5),
+      new THREE.Vector3(side * (halfWBase - cfg.roofPinch + 0.012), cfg.yRoof + 0.012, cfg.zRoofR - 0.01),
+    ]);
+    parts.push(new THREE.TubeGeometry(dripCurve, 10, 0.016, 6, false));
+  }
+  // Upper windshield & rear hatch header rubber moldings
+  const fwCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-(halfWBase - cfg.roofPinch), cfg.yRoof + 0.012, cfg.zRoofF + 0.02),
+    new THREE.Vector3(0, cfg.yRoof + 0.024, cfg.zRoofF - 0.04),
+    new THREE.Vector3(halfWBase - cfg.roofPinch, cfg.yRoof + 0.012, cfg.zRoofF + 0.02),
+  ]);
+  parts.push(new THREE.TubeGeometry(fwCurve, 10, 0.018, 6, false));
+
+  const merged = safeMerge(parts);
+  for (const g of parts) g.dispose();
+  return merged;
+}
+
+/** Builds curved door panel shutlines hugging the car side contour */
+export function buildDoorShutlines(carId: CarId, spec: CarSpec): THREE.BufferGeometry {
+  const halfW = spec.width * 0.5 - (carId === 'rx7' ? 0.045 : 0.028);
+  const yBot = 0.28;
+  const yTop = carId === 'rx7' ? 0.78 : 0.86;
+  const parts: THREE.BufferGeometry[] = [];
+  for (const side of [-1, 1] as const) {
+    for (const zLine of [-0.76, 0.44]) {
+      const c = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(side * (halfW * 0.96), yBot, zLine + 0.02),
+        new THREE.Vector3(side * (halfW + 0.008), (yBot + yTop) * 0.5, zLine),
+        new THREE.Vector3(side * (halfW - 0.05), yTop, zLine - 0.02),
+      ]);
+      parts.push(new THREE.TubeGeometry(c, 8, 0.0055, 5, false));
+    }
+  }
+  const merged = safeMerge(parts);
+  for (const g of parts) g.dispose();
+  return merged;
+}
+
+/** Builds a contoured recessed flush door handle assembly */
+export function buildCurvedDoorHandle(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.absellipse(0, 0, 0.082, 0.026, 0, Math.PI * 2, false, 0);
+  const cup = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.016,
+    bevelEnabled: true,
+    bevelThickness: 0.005,
+    bevelSize: 0.005,
+    bevelSegments: 2,
+    curveSegments: 12,
+  });
+  cup.rotateY(Math.PI / 2);
+  cup.translate(-0.008, 0, 0);
+  return cup;
+}
+
+/** Builds a curved aero windshield wiper arm + blade */
+export function buildCurvedWiperBlade(): THREE.BufferGeometry {
+  const curve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.22, 0.0, 0.02),
+    new THREE.Vector3(0.0, 0.014, 0.0),
+    new THREE.Vector3(0.22, 0.004, -0.025),
+  ]);
+  return new THREE.TubeGeometry(curve, 10, 0.009, 6, false);
+}
+
+/** Builds a twin-strut swept Ganador-style aero mirror stalk */
+export function buildMirrorStalk(side: -1 | 1): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const top = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, 0.012, -0.018),
+    new THREE.Vector3(side * 0.042, 0.032, -0.004),
+    new THREE.Vector3(side * 0.072, 0.042, 0.008),
+  ]);
+  const bot = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, -0.016, 0.014),
+    new THREE.Vector3(side * 0.038, 0.006, 0.018),
+    new THREE.Vector3(side * 0.07, 0.028, 0.012),
+  ]);
+  parts.push(new THREE.TubeGeometry(top, 8, 0.011, 6, false));
+  parts.push(new THREE.TubeGeometry(bot, 8, 0.011, 6, false));
+  const merged = safeMerge(parts);
+  for (const g of parts) g.dispose();
+  return merged;
+}
+
+/** Builds an aggressive trapezoidal chamfered JDM front bumper intercooler mouth surround */
+export function buildFrontGrilleFrame(width: number, height: number): THREE.BufferGeometry {
+  const hwTop = width * 0.44;
+  const hwBot = width * 0.54;
+  const hh = height * 0.5;
+  const shape = new THREE.Shape();
+  shape.moveTo(-hwBot, -hh);
+  shape.lineTo(hwBot, -hh);
+  shape.quadraticCurveTo(hwBot + 0.025, 0, hwTop, hh);
+  shape.lineTo(-hwTop, hh);
+  shape.quadraticCurveTo(-hwBot - 0.025, 0, -hwBot, -hh);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.12,
+    bevelEnabled: true,
+    bevelThickness: 0.014,
+    bevelSize: 0.012,
+    bevelSegments: 2,
+  });
+  geo.translate(0, 0, -0.06);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Builds a detailed ribbed front-mount intercooler core with tapered cast-aluminum end tanks */
+export function buildIntercoolerCore(width: number, height: number): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const coreW = width * 0.72;
+  // Horizontal cooling fin bars for unmistakable metallic light-play behind bumper mouth
+  for (let i = -3; i <= 3; i++) {
+    const fin = new THREE.BoxGeometry(coreW, 0.012, 0.055);
+    fin.translate(0, (i / 3.5) * (height * 0.46), 0);
+    parts.push(fin);
+  }
+  const coreBack = new THREE.BoxGeometry(coreW, height * 0.88, 0.028);
+  coreBack.translate(0, 0, 0.012);
+  parts.push(coreBack);
+
+  // Tapered cast-aluminum side end tanks
+  for (const s of [-1, 1] as const) {
+    const tank = new THREE.CylinderGeometry(0.032, 0.038, height * 0.94, 10);
+    tank.scale(0.85, 1, 1.05);
+    tank.translate(s * (coreW * 0.5 + 0.024), 0, -0.002);
+    parts.push(tank);
+  }
+  const merged = safeMerge(parts);
+  for (const g of parts) g.dispose();
+  return merged;
+}
+
+/** Builds a contoured trapezoidal corner brake cooling intake bezel with internal aero vane */
+export function buildSideBrakeDuct(side: -1 | 1): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.145, -0.075);
+  shape.lineTo(0.145, -0.088);
+  shape.lineTo(0.115, 0.084);
+  shape.lineTo(-0.125, 0.068);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.095,
+    bevelEnabled: true,
+    bevelThickness: 0.012,
+    bevelSize: 0.01,
+    bevelSegments: 2,
+  });
+  geo.translate(0, 0, -0.0475);
+  if (side === -1) {
+    geo.scale(-1, 1, 1);
+    const idx = geo.index;
+    if (idx) {
+      for (let i = 0; i < idx.count; i += 3) {
+        const b = idx.getX(i + 1);
+        idx.setX(i + 1, idx.getX(i + 2));
+        idx.setX(i + 2, b);
+      }
+      idx.needsUpdate = true;
+    } else {
+      const p = geo.attributes.position;
+      for (let i = 0; i < p.count; i += 3) {
+        const bx = p.getX(i + 1), by = p.getY(i + 1), bz = p.getZ(i + 1);
+        p.setXYZ(i + 1, p.getX(i + 2), p.getY(i + 2), p.getZ(i + 2));
+        p.setXYZ(i + 2, bx, by, bz);
+      }
+      p.needsUpdate = true;
+    }
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Builds a swept crescent carbon-fiber dive-plane front bumper canard */
+export function buildDivePlaneCanard(side: -1 | 1): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 0);
+  shape.quadraticCurveTo(0.12, 0.015, 0.24, 0.068);
+  shape.quadraticCurveTo(0.19, 0.095, 0.06, 0.075);
+  shape.quadraticCurveTo(0.01, 0.055, 0, 0);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.014,
+    bevelEnabled: true,
+    bevelThickness: 0.004,
+    bevelSize: 0.004,
+    bevelSegments: 2,
+  });
+  geo.rotateX(-Math.PI / 2);
+  geo.rotateY(-0.42);
+  if (side === -1) {
+    geo.scale(-1, 1, 1);
+    const idx = geo.index;
+    if (idx) {
+      for (let i = 0; i < idx.count; i += 3) {
+        const b = idx.getX(i + 1);
+        idx.setX(i + 1, idx.getX(i + 2));
+        idx.setX(i + 2, b);
+      }
+      idx.needsUpdate = true;
+    } else {
+      const p = geo.attributes.position;
+      for (let i = 0; i < p.count; i += 3) {
+        const bx = p.getX(i + 1), by = p.getY(i + 1), bz = p.getZ(i + 1);
+        p.setXYZ(i + 1, p.getX(i + 2), p.getY(i + 2), p.getZ(i + 2));
+        p.setXYZ(i + 2, bx, by, bz);
+      }
+      p.needsUpdate = true;
+    }
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Builds a beveled recessed front fender shark-gill heat extractor vent */
+export function buildFenderSharkGill(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.095, -0.068);
+  shape.lineTo(0.085, -0.055);
+  shape.lineTo(0.115, 0.072);
+  shape.lineTo(-0.065, 0.058);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.022,
+    bevelEnabled: true,
+    bevelThickness: 0.005,
+    bevelSize: 0.005,
+    bevelSegments: 2,
+  });
+  geo.rotateY(Math.PI / 2);
+  geo.translate(-0.011, 0, 0);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Builds a sculpted tapered carbon-fiber aero hood scoop (replaces primitive box cube!) */
+export function buildHoodScoop(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.22, 0);
+  shape.lineTo(0.22, 0);
+  shape.quadraticCurveTo(0.19, 0.088, 0.13, 0.095);
+  shape.lineTo(-0.13, 0.095);
+  shape.quadraticCurveTo(-0.19, 0.088, -0.22, 0);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.48,
+    steps: 6,
+    bevelEnabled: true,
+    bevelThickness: 0.016,
+    bevelSize: 0.01,
+    bevelSegments: 2,
+  });
+  geo.translate(0, 0, -0.24);
+  // Taper rear edge down smoothly into hood curvature
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const z = pos.getZ(i);
+    const t = clamp((z + 0.24) / 0.48, 0, 1); // 0 = front mouth, 1 = rear blend
+    const taper = 1 - t * t * 0.72;
+    if (pos.getY(i) > 0.005) {
+      pos.setY(i, pos.getY(i) * taper);
+    }
+    pos.setX(i, pos.getX(i) * (1 - t * 0.16));
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Builds a CNC-machined chamfered race tow hook ring + mounting stem */
+export function buildCurvedTowHook(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.absarc(0, 0.04, 0.042, 0, Math.PI * 2, false);
+  const hole = new THREE.Path();
+  hole.absarc(0, 0.04, 0.024, 0, Math.PI * 2, true);
+  shape.holes.push(hole);
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.014,
+    bevelEnabled: true,
+    bevelThickness: 0.003,
+    bevelSize: 0.003,
+    bevelSegments: 2,
+    curveSegments: 14,
+  });
+  geo.rotateX(Math.PI / 2);
+  geo.translate(0, 0, -0.02);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Builds a swept beveled clear polycarbonate headlight lens wrapping flush over the housing */
+export function buildSweptHeadlightLens(width: number): THREE.BufferGeometry {
+  const hw = width * 0.52;
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw, -0.048);
+  shape.quadraticCurveTo(0, -0.06, hw, -0.039);
+  shape.lineTo(hw * 0.94, 0.05);
+  shape.quadraticCurveTo(-hw * 0.15, 0.062, -hw * 0.97, 0.042);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.016,
+    bevelEnabled: true,
+    bevelThickness: 0.008,
+    bevelSize: 0.006,
+    bevelSegments: 2,
+  });
+  geo.translate(0, 0, -0.008);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Builds a sleek L-shaped glowing LED DRL light tube inside each headlight */
+export function buildHeadlightDrlTube(width: number, side: -1 | 1): THREE.BufferGeometry {
+  const hw = width * 0.44;
+  const c = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-side * hw, -0.034, -0.066),
+    new THREE.Vector3(side * hw * 0.45, -0.036, -0.072),
+    new THREE.Vector3(side * hw * 0.9, -0.02, -0.068),
+    new THREE.Vector3(side * hw * 0.94, 0.024, -0.062),
+  ]);
+  return new THREE.TubeGeometry(c, 12, 0.0075, 6, false);
+}
+
+/** Builds a curved wrap-around smoked taillight bar housing/lens (FD-3S RX-7 signature) */
+export function buildCurvedTaillightBar(width: number, height: number, depth: number): THREE.BufferGeometry {
+  const hw = width * 0.5;
+  const hh = height * 0.5;
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw + 0.04, -hh);
+  shape.lineTo(hw - 0.04, -hh);
+  shape.quadraticCurveTo(hw, 0, hw - 0.05, hh);
+  shape.lineTo(-hw + 0.05, hh);
+  shape.quadraticCurveTo(-hw, 0, -hw + 0.04, -hh);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth,
+    steps: 8,
+    bevelEnabled: true,
+    bevelThickness: 0.01,
+    bevelSize: 0.008,
+    bevelSegments: 2,
+  });
+  geo.translate(0, 0, -depth * 0.5);
+  // Subtle wrap curve conforming to tail planform
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const xn = x / Math.max(0.1, hw);
+    pos.setZ(i, pos.getZ(i) - xn * xn * 0.065);
+  }
+  pos.needsUpdate = true;
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Builds a slim chamfered license plate surround frame */
+export function buildChamferedPlateFrame(w: number, h: number): THREE.BufferGeometry {
+  const hw = w * 0.5;
+  const hh = h * 0.5;
+  const shape = new THREE.Shape();
+  const r = 0.018;
+  shape.moveTo(-hw + r, -hh);
+  shape.lineTo(hw - r, -hh);
+  shape.quadraticCurveTo(hw, -hh, hw, -hh + r);
+  shape.lineTo(hw, hh - r);
+  shape.quadraticCurveTo(hw, hh, hw - r, hh);
+  shape.lineTo(-hw + r, hh);
+  shape.quadraticCurveTo(-hw, hh, -hw, hh - r);
+  shape.lineTo(-hw, -hh + r);
+  shape.quadraticCurveTo(-hw, -hh, -hw + r, -hh);
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.014,
+    bevelEnabled: true,
+    bevelThickness: 0.005,
+    bevelSize: 0.004,
+    bevelSegments: 2,
+  });
+  geo.translate(0, 0, -0.007);
+  return geo;
+}
+
+/** Builds a slim beveled rear bumper reflector blade */
+export function buildRearReflectorBlade(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.095, -0.014);
+  shape.lineTo(0.095, -0.012);
+  shape.lineTo(0.088, 0.015);
+  shape.lineTo(-0.092, 0.014);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.016,
+    bevelEnabled: true,
+    bevelThickness: 0.004,
+    bevelSize: 0.004,
+    bevelSegments: 2,
+  });
+  geo.translate(0, 0, -0.008);
+  return geo;
+}
+
+/** Builds contoured panda two-tone lower trim strips hugging AE86 flanks (replaces primitive box slab!) */
+export function buildAe86LowerTrim(spec: CarSpec): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const halfW = spec.width * 0.5;
+  for (const side of [-1, 1] as const) {
+    const span = spec.wheelBase * 0.5 - 0.37;
+    const strip = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(side * (halfW - 0.025), 0.3, -span),
+      new THREE.Vector3(side * (halfW - 0.012), 0.3, 0),
+      new THREE.Vector3(side * (halfW - 0.02), 0.31, span),
+    ]);
+    parts.push(new THREE.TubeGeometry(strip, 12, 0.032, 6, false));
   }
   const merged = safeMerge(parts);
   for (const g of parts) g.dispose();
