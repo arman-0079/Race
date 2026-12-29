@@ -269,6 +269,25 @@ export class GameEngine {
   private state: DriftPhysicsState;
   private audio: EngineAudio;
 
+  // Fixed-timestep 120Hz physics accumulator & zero-GC interpolation snapshot
+  private readonly FIXED_DT = 1 / 120;
+  private physicsAccum = 0;
+  private prevPos = new THREE.Vector3();
+  private prevHeading = 0;
+  private prevPitch = 0;
+  private prevRoll = 0;
+  private prevHeave = 0;
+  private prevSteer = 0;
+  private prevWheelComp: [number, number, number, number] = [0, 0, 0, 0];
+  private interpPos = new THREE.Vector3();
+  private interpWheelComp: [number, number, number, number] = [0, 0, 0, 0];
+  private interpHeading = 0;
+  private interpPitch = 0;
+  private interpRoll = 0;
+  private interpHeave = 0;
+  private interpSteer = 0;
+  private _substepHitPoint = new THREE.Vector3();
+
   private sunLight: THREE.DirectionalLight;
   private rimLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
@@ -827,6 +846,8 @@ export class GameEngine {
     this.timeRemaining = mode === 'attack' || mode === 'battle' ? 120 : 0;
     this.isGaragePreview = false;
     this.physics.reset(this.state, this.track);
+    this.physicsAccum = 0;
+    this.capturePhysicsSnapshot();
     this.effects.clearSkids();
 
     if (mode === 'battle') {
@@ -848,6 +869,10 @@ export class GameEngine {
 
   public setPhase(phase: GamePhase) {
     this.phase = phase;
+    if (phase === 'playing') {
+      this.physicsAccum = 0;
+      this.capturePhysicsSnapshot();
+    }
     if (phase !== 'playing') {
       this.photoMode = false;
     }
@@ -855,6 +880,8 @@ export class GameEngine {
       this.rivalAI.setActive(false);
       this.battleResult = null;
       this.physics.reset(this.state, this.track);
+      this.physicsAccum = 0;
+      this.capturePhysicsSnapshot();
       this.effects.clearSkids();
       this.syncCarTransform();
       this.setTimeOfDay(this.timeOfDay);
@@ -874,6 +901,10 @@ export class GameEngine {
     this.state.angularVel = 0;
     this.state.driftScoreCurrent = 0;
     this.state.driftMultiplier = 1;
+    this.state.chassisHeave = 0;
+    this.state.wheelComp[0] = this.state.wheelComp[1] = this.state.wheelComp[2] = this.state.wheelComp[3] = 0;
+    this.physicsAccum = 0;
+    this.capturePhysicsSnapshot();
     this.effects.clearSkids();
     this.syncCarTransform();
   }
@@ -1274,10 +1305,39 @@ export class GameEngine {
     this.orbitAngle -= deltaX * 0.008;
   }
 
-  private syncCarTransform() {
-    this.carRig.root.position.copy(this.state.position);
-    this.carRig.root.rotation.set(0, this.state.heading, 0);
-    this.carRig.bodyGroup.rotation.set(this.state.bodyPitch, 0, this.state.bodyRoll);
+  private capturePhysicsSnapshot() {
+    this.prevPos.copy(this.state.position);
+    this.prevHeading = this.state.heading;
+    this.prevPitch = this.state.bodyPitch;
+    this.prevRoll = this.state.bodyRoll;
+    this.prevHeave = this.state.chassisHeave;
+    this.prevSteer = this.state.steerVisual;
+    for (let i = 0; i < 4; i++) this.prevWheelComp[i] = this.state.wheelComp[i];
+  }
+
+  private syncCarTransform(alpha = 1) {
+    if (alpha >= 0.999) {
+      this.interpPos.copy(this.state.position);
+      this.interpHeading = this.state.heading;
+      this.interpPitch = this.state.bodyPitch;
+      this.interpRoll = this.state.bodyRoll;
+      this.interpHeave = this.state.chassisHeave;
+      this.interpSteer = this.state.steerVisual;
+      for (let i = 0; i < 4; i++) this.interpWheelComp[i] = this.state.wheelComp[i];
+    } else {
+      this.interpPos.lerpVectors(this.prevPos, this.state.position, alpha);
+      this.interpHeading = THREE.MathUtils.lerp(this.prevHeading, this.state.heading, alpha);
+      this.interpPitch = THREE.MathUtils.lerp(this.prevPitch, this.state.bodyPitch, alpha);
+      this.interpRoll = THREE.MathUtils.lerp(this.prevRoll, this.state.bodyRoll, alpha);
+      this.interpHeave = THREE.MathUtils.lerp(this.prevHeave, this.state.chassisHeave, alpha);
+      this.interpSteer = THREE.MathUtils.lerp(this.prevSteer, this.state.steerVisual, alpha);
+      for (let i = 0; i < 4; i++) {
+        this.interpWheelComp[i] = THREE.MathUtils.lerp(this.prevWheelComp[i], this.state.wheelComp[i], alpha);
+      }
+    }
+    this.carRig.root.position.copy(this.interpPos);
+    this.carRig.root.rotation.set(0, this.interpHeading, 0);
+    this.carRig.bodyGroup.rotation.set(this.interpPitch, 0, this.interpRoll);
   }
 
   private scheduleTick() {
@@ -1329,9 +1389,33 @@ export class GameEngine {
     this.tunnelFactor = THREE.MathUtils.damp(this.tunnelFactor, rawTunnel, 5.5, dt);
     this.inTunnel = s >= 0.74 && s <= 0.88;
 
-    // Step simulation when playing and not frozen in Photo Mode
+    // Fixed 120Hz physics timestep with smooth state interpolation (consistent across 30/60/144 FPS)
+    let interpAlpha = 1;
     if (simRunning) {
-      this.physics.step(this.state, ctrl, this.tuning, CAR_SPECS[this.carId], this.track, dt, wp.gripMult);
+      this.physicsAccum = Math.min(this.physicsAccum + dt, this.FIXED_DT * 6);
+      const spec = CAR_SPECS[this.carId];
+      let maxWallHit = 0;
+      let sumBanked = 0;
+      while (this.physicsAccum >= this.FIXED_DT) {
+        this.capturePhysicsSnapshot();
+        this.physics.step(this.state, ctrl, this.tuning, spec, this.track, this.FIXED_DT, wp.gripMult);
+        if (this.state.wallHitStrength > maxWallHit) {
+          maxWallHit = this.state.wallHitStrength;
+          this._substepHitPoint.copy(this.state.wallHitPoint);
+        }
+        if (this.state.justBankedScore > 0) {
+          sumBanked += this.state.justBankedScore;
+        }
+        this.physicsAccum -= this.FIXED_DT;
+      }
+      if (maxWallHit > 0) {
+        this.state.wallHitStrength = maxWallHit;
+        this.state.wallHitPoint.copy(this._substepHitPoint);
+      }
+      if (sumBanked > 0) {
+        this.state.justBankedScore = sumBanked;
+      }
+      interpAlpha = this.physicsAccum / this.FIXED_DT;
 
       // Update 1v1 AI drift rival in battle mode
       if (this.mode === 'battle') {
@@ -1408,10 +1492,18 @@ export class GameEngine {
       this.orbitAngle += dt * 0.19;
     }
 
-    // Sync car transforms & wheels
-    this.syncCarTransform();
+    // Sync interpolated car transform, independent 4-corner suspension & spinning wheels
+    this.syncCarTransform(simRunning ? interpAlpha : 1);
     const wheelSpinDelta = simRunning ? (this.state.vForward * dt) / (this.carRig.wheels[0]?.radius || 0.34) : 0;
-    this.carRig.updateWheels(this.state.steerVisual, wheelSpinDelta, this.tuning.camber, this.tuning.rideHeight);
+    this.carRig.updateWheels(
+      this.interpSteer,
+      wheelSpinDelta,
+      this.tuning.camber,
+      this.tuning.rideHeight,
+      this.interpWheelComp,
+      this.interpHeave,
+      simRunning ? this.state.chassisVib : 0
+    );
 
     // Dynamic lights, volumetric headlight/brake haze & exhaust flames
     const braking = this.photoMode ? false : ctrl.brake || ctrl.handbrake;
@@ -1735,14 +1827,14 @@ export class GameEngine {
       targetFov = 52;
     } else if (this.cameraMode === 'hood') {
       this._v1.set(
-        this.state.position.x + fx * 1.25,
-        this.state.position.y + 1.38 + this.tuning.rideHeight,
-        this.state.position.z + fz * 1.25
+        this.interpPos.x + fx * 1.25,
+        this.interpPos.y + 1.38 + this.tuning.rideHeight + this.interpHeave,
+        this.interpPos.z + fz * 1.25
       );
       this._v2.set(
-        this.state.position.x + fx * 24,
-        this.state.position.y + 1.0,
-        this.state.position.z + fz * 24
+        this.interpPos.x + fx * 24,
+        this.interpPos.y + 1.0 + this.interpHeave * 0.6,
+        this.interpPos.z + fz * 24
       );
       this.camPos.copy(this._v1);
       this.camTarget.copy(this._v2);
@@ -1762,20 +1854,26 @@ export class GameEngine {
         lookZ /= len;
       }
 
-      const dist = (isClose ? 6.4 : 8.1) + speedNorm * 1.45;
-      const elev = (isClose ? 2.55 : 3.25) + speedNorm * 0.5;
+      // Subtle acceleration pullback / braking dive breathing for physical speed sensation
+      const accelPull = THREE.MathUtils.clamp(this.state.longAccel * 0.042, -0.35, 0.55);
+      const dist = (isClose ? 6.4 : 8.1) + speedNorm * 1.45 + accelPull;
+      const elev = (isClose ? 2.52 : 3.22) + speedNorm * 0.45 - Math.max(0, accelPull * 0.14);
       this._v1.set(
-        this.state.position.x - lookX * dist,
-        this.state.position.y + elev,
-        this.state.position.z - lookZ * dist
+        this.interpPos.x - lookX * dist,
+        this.interpPos.y + elev,
+        this.interpPos.z - lookZ * dist
       );
+      // Anti-clipping guard: prevent camera from dipping below banked road elevation
+      const camGroundY = this.track.queryClosest(this._v1.x, this._v1.z, this.state.trackIndex).sample.position.y;
+      if (this._v1.y < camGroundY + 0.95) this._v1.y = camGroundY + 0.95;
+
       this._v2.set(
-        this.state.position.x + lookX * 5.2,
-        this.state.position.y + 1.15,
-        this.state.position.z + lookZ * 5.2
+        this.interpPos.x + lookX * 5.2,
+        this.interpPos.y + 1.15 + this.interpHeave * 0.5,
+        this.interpPos.z + lookZ * 5.2
       );
 
-      this.camPos.lerp(this._v1, 1 - Math.exp(-(isClose ? 11.5 : 8.2) * dt));
+      this.camPos.lerp(this._v1, 1 - Math.exp(-(isClose ? 11.2 : 8.0) * dt));
       this.camTarget.lerp(this._v2, 1 - Math.exp(-12.5 * dt));
 
       targetFov = (isClose ? 60 : 62) + speedNorm * 14 + (this.state.isNitroActive ? 11 : 0);
@@ -1787,7 +1885,10 @@ export class GameEngine {
       this.camera.updateProjectionMatrix();
     }
 
-    this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
+    const vib = this.phase === 'playing' && !this.photoMode ? this.state.chassisVib * 0.012 : 0;
+    const vx = vib > 0 ? Math.sin(this.elapsedTime * 42) * vib : 0;
+    const vy = vib > 0 ? Math.cos(this.elapsedTime * 58) * vib : 0;
+    this.camera.position.set(this.camPos.x + sx + vx, this.camPos.y + sy + vy, this.camPos.z);
     this.camera.lookAt(this.camTarget);
     if (this.phase === 'playing' && this.cameraMode === 'drift' && !this.isGaragePreview) {
       this.camera.rotation.z += THREE.MathUtils.clamp(-this.state.slipAngleRad * 0.08, -0.06, 0.06);

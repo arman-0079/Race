@@ -56,7 +56,15 @@ export interface CarRig {
   setLights: (braking: boolean, reversing: boolean, nightMode: number) => void;
   updateVolumetrics: (elapsedTime: number, braking: boolean, nightFactor: number, isNitro: boolean) => void;
   setExhaustFlames: (intensity: number, isNitro: boolean) => void;
-  updateWheels: (steerAngle: number, spinDelta: number, camberDeg: number, rideHeight: number) => void;
+  updateWheels: (
+    steerAngle: number,
+    spinDelta: number,
+    camberDeg: number,
+    rideHeight: number,
+    wheelComp?: readonly [number, number, number, number],
+    chassisHeave?: number,
+    chassisVib?: number
+  ) => void;
   setLodDistance: (distMeters: number) => void;
   dispose: () => void;
 }
@@ -538,6 +546,24 @@ export function createCarModel(
     skirtWing.position.set(side * (spec.width * 0.5 + 0.068), 0.23, rearZ - 0.52);
     skirtWing.rotation.x = -0.18;
     bodyGroup.add(skirtWing);
+
+    // Sculpted rear bumper corner aero spat
+    const rearSpat = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.11, 0.26), carbonMat);
+    rearSpat.position.set(side * (spec.width * 0.45), 0.23, halfL - 0.34);
+    rearSpat.rotation.y = side * -0.22;
+    bodyGroup.add(rearSpat);
+
+    // Signature JDM front fender shark-gill heat extractor vent behind front wheel arch
+    const ventFrame = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.15, 0.22), glossBlackMat);
+    ventFrame.position.set(side * (spec.width * 0.48), 0.55, frontZ + 0.5);
+    ventFrame.rotation.z = side * 0.08;
+    detailGroup.add(ventFrame);
+    for (let k = -1; k <= 1; k++) {
+      const slat = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.016, 0.19), carbonMat);
+      slat.position.set(side * (spec.width * 0.485), 0.55 + k * 0.038, frontZ + 0.5);
+      slat.rotation.x = 0.2;
+      detailGroup.add(slat);
+    }
   }
 
   // Panda two-tone lower cladding accent on AE86
@@ -1167,11 +1193,14 @@ export function createCarModel(
         f.scale.set(scaleXY, scaleXY, scaleZ);
       }
     },
-    updateWheels: (steerAngle, spinDelta, camberDeg, rideHeight) => {
+    updateWheels: (steerAngle, spinDelta, camberDeg, rideHeight, wheelComp, chassisHeave = 0, chassisVib = 0) => {
       const camberRad = THREE.MathUtils.degToRad(camberDeg);
-      bodyGroup.position.y = rideHeight;
-      for (const w of wheels) {
-        w.knuckle.position.y = w.radius;
+      const microVib = chassisVib > 0.01 ? (Math.sin(performance.now() * 0.055) * 0.0045 * chassisVib) : 0;
+      bodyGroup.position.y = rideHeight + chassisHeave + microVib;
+      for (let i = 0; i < wheels.length; i++) {
+        const w = wheels[i];
+        const comp = wheelComp ? wheelComp[i] : 0;
+        w.knuckle.position.y = w.radius + comp;
         w.knuckle.rotation.order = 'YXZ';
         w.knuckle.rotation.y = w.isFront ? steerAngle : 0;
         w.knuckle.rotation.z = w.side * camberRad;
