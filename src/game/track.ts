@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { ProceduralTexturePack } from './textures';
 import { fbm2D, ridgedNoise2D } from './noise';
+import { tryComputeTangents } from './carGeometry';
 import {
   buildInstancedTunnel,
   buildInstancedStreetlamps,
@@ -260,17 +261,18 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   roadGeo.setAttribute('uv', new THREE.Float32BufferAttribute(roadUVs, 2));
   roadGeo.setIndex(roadIndices);
   roadGeo.computeVertexNormals();
+  tryComputeTangents(roadGeo);
 
   const roadMat = new THREE.MeshStandardMaterial({
     map: textures.asphaltMap,
     normalMap: textures.asphaltNormal,
-    normalScale: new THREE.Vector2(1.18, 1.18),
+    normalScale: new THREE.Vector2(1.32, 1.32),
     roughnessMap: textures.asphaltRoughness,
     roughness: 1.0,
     aoMap: textures.asphaltAO,
-    aoMapIntensity: 0.82,
+    aoMapIntensity: 0.86,
     metalness: 0.08,
-    envMapIntensity: 1.28,
+    envMapIntensity: 1.3,
     side: THREE.DoubleSide,
   });
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
@@ -283,10 +285,11 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   apronGeo.setAttribute('uv', new THREE.Float32BufferAttribute(apronUVs, 2));
   apronGeo.setIndex(apronIndices);
   apronGeo.computeVertexNormals();
+  tryComputeTangents(apronGeo);
   const apronMat = new THREE.MeshStandardMaterial({
     map: textures.concreteMap,
     normalMap: textures.concreteNormal,
-    normalScale: new THREE.Vector2(0.95, 0.95),
+    normalScale: new THREE.Vector2(1.12, 1.12),
     roughnessMap: textures.concreteRoughness,
     color: 0x4b525c,
     roughness: 1.0,
@@ -301,7 +304,7 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   const railMat = new THREE.MeshStandardMaterial({
     map: textures.guardrailMap,
     normalMap: textures.guardrailNormal,
-    normalScale: new THREE.Vector2(1.25, 1.25),
+    normalScale: new THREE.Vector2(1.32, 1.32),
     roughnessMap: textures.guardrailRoughness,
     roughness: 1.0,
     metalnessMap: textures.guardrailMetalness,
@@ -314,6 +317,7 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   railLGeo.setAttribute('uv', new THREE.Float32BufferAttribute(railLUVs, 2));
   railLGeo.setIndex(railIndices);
   railLGeo.computeVertexNormals();
+  tryComputeTangents(railLGeo);
   const railLMesh = new THREE.Mesh(railLGeo, railMat);
   railLMesh.castShadow = true;
   railLMesh.receiveShadow = true;
@@ -324,6 +328,7 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   railRGeo.setAttribute('uv', new THREE.Float32BufferAttribute(railRUVs, 2));
   railRGeo.setIndex(railIndices);
   railRGeo.computeVertexNormals();
+  tryComputeTangents(railRGeo);
   const railRMesh = new THREE.Mesh(railRGeo, railMat);
   railRMesh.castShadow = true;
   railRMesh.receiveShadow = true;
@@ -486,11 +491,42 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   const terrainMat = new THREE.MeshStandardMaterial({
     map: textures.terrainMap,
     normalMap: textures.terrainNormal,
-    normalScale: new THREE.Vector2(1.35, 1.35),
+    normalScale: new THREE.Vector2(1.42, 1.42),
     roughnessMap: textures.terrainRoughness,
     roughness: 1.0,
     metalness: 0.02,
   });
+  // Multi-scale world-space macro breakup to eliminate visible terrain tiling repetition (NaN-safe, no pow(0, y))
+  terrainMat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vTerrainWorldPos;')
+      .replace(
+        '#include <begin_vertex>',
+        '#include <begin_vertex>\nvTerrainWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;'
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vTerrainWorldPos;')
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        vec2 tw = vTerrainWorldPos.xz;
+        float m1 = 0.5 + 0.5 * sin(tw.x * 0.011 + tw.y * 0.009) * cos(tw.y * 0.013 - tw.x * 0.007);
+        float m2 = 0.5 + 0.5 * sin(tw.x * 0.031 - tw.y * 0.027 + 1.4);
+        float m3 = 0.5 + 0.5 * cos(tw.x * 0.067 + tw.y * 0.059 + 2.8);
+        float macroBreak = m1 * 0.52 + m2 * 0.30 + m3 * 0.18;
+        float elevMask = clamp((vTerrainWorldPos.y - 26.0) / 55.0, 0.0, 1.0);
+        vec3 rockTint = vec3(0.92, 0.90, 0.88);
+        vec3 mossTint = vec3(0.76, 0.96, 0.72);
+        vec3 macroTint = mix(mossTint, rockTint, smoothstep(0.32, 0.72, macroBreak * 0.7 + elevMask * 0.45));
+        diffuseColor.rgb *= mix(0.78, 1.24, macroBreak) * macroTint;`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        float rBreak = 0.5 + 0.5 * sin(vTerrainWorldPos.x * 0.021 + vTerrainWorldPos.z * 0.019);
+        roughnessFactor = clamp(roughnessFactor * mix(0.86, 1.12, rBreak), 0.58, 0.98);`
+      );
+  };
   const terrainMesh = new THREE.Mesh(terrainGeo, terrainMat);
   terrainMesh.receiveShadow = true;
   group.add(terrainMesh);

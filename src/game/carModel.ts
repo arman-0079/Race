@@ -7,15 +7,23 @@ import {
   buildAeroMirrorCap,
   buildAirfoilWingBlade,
   buildBrakeCaliper,
+  buildBucketSeatShell,
   buildConcaveSpoke,
   buildCurvedPillars,
   buildCurvedSplitter,
+  buildDashCowl,
+  buildDiffuserStrake,
+  buildLouveredHoodVent,
+  buildRearCornerSpat,
   buildSculptedBodyShell,
+  buildSculptedDiffuser,
   buildSculptedDucktail,
   buildSculptedFenderFlares,
   buildSculptedGreenhouse,
   buildSculptedHoodPanel,
   buildSculptedRoofPanel,
+  buildSculptedSideSkirt,
+  buildSweptHeadlightHousing,
   buildWingEndplate,
   buildWingPylon,
   sampleBodyTopY,
@@ -49,6 +57,7 @@ export interface CarRig {
   splitterGroups: Record<'street' | 'race', THREE.Group>;
   wheelRimGroups: { style: WheelStyle; mesh: THREE.Group }[][];
   rimMaterial: THREE.MeshStandardMaterial;
+  brakeDiscMats: THREE.MeshStandardMaterial[];
   flameCones: THREE.Mesh[];
   detailGroup: THREE.Group;
   spec: CarSpec;
@@ -56,6 +65,7 @@ export interface CarRig {
   setLights: (braking: boolean, reversing: boolean, nightMode: number) => void;
   updateVolumetrics: (elapsedTime: number, braking: boolean, nightFactor: number, isNitro: boolean) => void;
   setExhaustFlames: (intensity: number, isNitro: boolean) => void;
+  setBrakeHeat: (heat: readonly [number, number, number, number]) => void;
   updateWheels: (
     steerAngle: number,
     spinDelta: number,
@@ -63,7 +73,8 @@ export interface CarRig {
     rideHeight: number,
     wheelComp?: readonly [number, number, number, number],
     chassisHeave?: number,
-    chassisVib?: number
+    chassisVib?: number,
+    wheelSpinDeltas?: readonly [number, number, number, number]
   ) => void;
   setLodDistance: (distMeters: number) => void;
   dispose: () => void;
@@ -330,8 +341,16 @@ export function createCarModel(
     metalnessMap: textures.brakeDiscMetalness,
     metalness: 1.0,
     roughness: 1.0,
+    emissive: 0xff3b0d,
+    emissiveIntensity: 0,
     envMapIntensity: 1.35,
   });
+  const brakeDiscMats: THREE.MeshStandardMaterial[] = [
+    brakeDiscMat,
+    brakeDiscMat.clone(),
+    brakeDiscMat.clone(),
+    brakeDiscMat.clone(),
+  ];
   const caliperMat = new THREE.MeshPhysicalMaterial({
     color: 0xd92626,
     roughness: 0.24,
@@ -374,7 +393,7 @@ export function createCarModel(
   disposables.push(
     bodyMaterial, carbonMat, trimBlackMat, glossBlackMat, chromeMat, titaniumExhaustMat,
     glassMat, lensClearMat, leatherMat, accentStitchMat, dashGaugeMat, amberMat,
-    rimMaterial, tireMat, brakeDiscMat, caliperMat,
+    rimMaterial, tireMat, ...brakeDiscMats, caliperMat,
     headlightMat, brakeLightMat, reverseLightMat, plateMat, flameMat
   );
 
@@ -441,16 +460,22 @@ export function createCarModel(
   floorTub.position.set(0, 0.54, 0.2);
   detailGroup.add(floorTub);
 
-  const dash = new THREE.Mesh(new THREE.BoxGeometry(spec.width - 0.62, 0.24, 0.42), leatherMat);
+  const dashGeo = buildDashCowl(spec.width - 0.62);
+  const dash = new THREE.Mesh(dashGeo, leatherMat);
   dash.position.set(0, 0.82, -0.5);
   detailGroup.add(dash);
+  disposables.push(dashGeo);
   const gaugeCluster = new THREE.Mesh(new THREE.PlaneGeometry(0.4, 0.14), dashGaugeMat);
-  gaugeCluster.position.set(0.3, 0.86, -0.285);
+  gaugeCluster.position.set(0.3, 0.865, -0.282);
   detailGroup.add(gaugeCluster);
 
   const consoleBox = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.18, 1.02), leatherMat);
   consoleBox.position.set(0, 0.66, 0.0);
   detailGroup.add(consoleBox);
+  // Leather pleated shift boot collar
+  const shiftBoot = new THREE.Mesh(new THREE.ConeGeometry(0.056, 0.09, 8), leatherMat);
+  shiftBoot.position.set(0, 0.77, -0.16);
+  detailGroup.add(shiftBoot);
   const shiftStick = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.014, 0.2, 8), chromeMat);
   shiftStick.position.set(0, 0.82, -0.16);
   shiftStick.rotation.x = 0.12;
@@ -461,6 +486,18 @@ export function createCarModel(
   handbrake.position.set(-0.072, 0.82, 0.14);
   handbrake.rotation.x = -0.58;
   detailGroup.add(handbrake);
+
+  // Steering column shaft & drilled alloy pedal box (RHD = +X)
+  const steerCol = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.038, 0.28, 10), trimBlackMat);
+  steerCol.rotation.x = Math.PI * 0.5 - 0.32;
+  steerCol.position.set(0.3, 0.86, -0.32);
+  detailGroup.add(steerCol);
+  for (const px of [0.22, 0.3, 0.38]) {
+    const pedal = new THREE.Mesh(new THREE.BoxGeometry(0.038, 0.09, 0.014), chromeMat);
+    pedal.position.set(px, 0.62, -0.44);
+    pedal.rotation.x = -0.38;
+    detailGroup.add(pedal);
+  }
 
   // 3-spoke sport steering wheel with amber top drift marker (RHD = +X)
   const wheelGrp = new THREE.Group();
@@ -480,17 +517,22 @@ export function createCarModel(
   wheelGrp.rotation.x = -0.32;
   detailGroup.add(wheelGrp);
 
-  // Bolstered leather bucket racing seats
+  // Bolstered sculpted motorsport bucket racing seats with red shoulder harness pass-throughs
+  const seatShellGeo = buildBucketSeatShell();
+  disposables.push(seatShellGeo);
   for (const side of [-1, 1] as const) {
     const seat = new THREE.Group();
-    const cushion = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.09, 0.42), leatherMat);
-    cushion.position.set(0, 0.6, 0.14);
-    const back = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.46, 0.09), leatherMat);
-    back.position.set(0, 0.85, 0.34);
-    back.rotation.x = -0.18;
-    const headrest = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.15, 0.085), accentStitchMat);
-    headrest.position.set(0, 1.09, 0.38);
-    seat.add(cushion, back, headrest);
+    const shell = new THREE.Mesh(seatShellGeo, leatherMat);
+    const headrest = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.12, 0.075), accentStitchMat);
+    headrest.position.set(0, 1.075, 0.37);
+    headrest.rotation.x = -0.16;
+    for (const hs of [-0.085, 0.085]) {
+      const strap = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.32, 0.024), accentStitchMat);
+      strap.position.set(hs, 0.88, 0.3);
+      strap.rotation.x = -0.19;
+      seat.add(strap);
+    }
+    seat.add(shell, headrest);
     seat.position.x = side * 0.31;
     detailGroup.add(seat);
   }
@@ -505,6 +547,11 @@ export function createCarModel(
     rearBar.rotation.x = 0.72;
     detailGroup.add(rearBar);
   }
+  // Rear strut tower brace visible through fastback hatch
+  const strutBrace = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.016, spec.width * 0.56, 8), accentStitchMat);
+  strutBrace.rotation.z = Math.PI / 2;
+  strutBrace.position.set(0, 0.82, rearZ - 0.1);
+  detailGroup.add(strutBrace);
 
   // Dual windshield wipers & flush door handles + fuel filler cap
   for (const ox of [-0.26, 0.14]) {
@@ -534,24 +581,20 @@ export function createCarModel(
 
   // --- 3. SCULPTED SIDE SKIRTS & AERO WINGLETS ---
   for (const side of [-1, 1] as const) {
-    const skirt = new THREE.Mesh(
-      new THREE.BoxGeometry(0.14, 0.048, spec.wheelBase * 0.68),
-      carbonMat
-    );
-    skirt.position.set(side * (spec.width * 0.5 + 0.015), 0.18, 0);
+    const skirtGeo = buildSculptedSideSkirt(side, spec.wheelBase * 0.7);
+    const skirt = new THREE.Mesh(skirtGeo, carbonMat);
+    skirt.position.set(side * (spec.width * 0.5 + 0.018), 0.165, 0);
     skirt.castShadow = true;
     bodyGroup.add(skirt);
-
-    const skirtWing = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.14, 0.24), carbonMat);
-    skirtWing.position.set(side * (spec.width * 0.5 + 0.068), 0.23, rearZ - 0.52);
-    skirtWing.rotation.x = -0.18;
-    bodyGroup.add(skirtWing);
+    disposables.push(skirtGeo);
 
     // Sculpted rear bumper corner aero spat
-    const rearSpat = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.11, 0.26), carbonMat);
-    rearSpat.position.set(side * (spec.width * 0.45), 0.23, halfL - 0.34);
-    rearSpat.rotation.y = side * -0.22;
+    const spatGeo = buildRearCornerSpat(side);
+    const rearSpat = new THREE.Mesh(spatGeo, carbonMat);
+    rearSpat.position.set(side * (spec.width * 0.455), 0.18, halfL - 0.34);
+    rearSpat.rotation.y = side * -0.18;
     bodyGroup.add(rearSpat);
+    disposables.push(spatGeo);
 
     // Signature JDM front fender shark-gill heat extractor vent behind front wheel arch
     const ventFrame = new THREE.Mesh(new THREE.BoxGeometry(0.025, 0.15, 0.22), glossBlackMat);
@@ -611,16 +654,18 @@ export function createCarModel(
   detailGroup.add(towHook);
 
   // --- 5. SCULPTED REAR DIFFUSER, STRAKES & REFLECTORS ---
-  const diffuser = new THREE.Mesh(new THREE.BoxGeometry(spec.width * 0.78, 0.17, 0.24), carbonMat);
-  diffuser.position.set(0, 0.23, halfL - 0.08);
-  diffuser.rotation.x = 0.12;
+  const diffuserGeo = buildSculptedDiffuser(spec.width * 0.78);
+  const diffuser = new THREE.Mesh(diffuserGeo, carbonMat);
+  diffuser.position.set(0, 0.155, halfL - 0.075);
+  diffuser.rotation.x = 0.08;
   bodyGroup.add(diffuser);
+  const strakeGeo = buildDiffuserStrake();
   for (let i = -2; i <= 2; i++) {
-    const fin = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.15, 0.24), glossBlackMat);
-    fin.position.set(i * 0.21, 0.21, halfL + 0.01);
-    fin.rotation.x = 0.14;
+    const fin = new THREE.Mesh(strakeGeo, glossBlackMat);
+    fin.position.set(i * 0.21, 0.145, halfL + 0.01);
     bodyGroup.add(fin);
   }
+  disposables.push(diffuserGeo, strakeGeo);
   for (const side of [-1, 1] as const) {
     const rx = side * (spec.width * 0.35);
     const rz = halfL + samplePlanformZOffset(carId, spec, rx, false) - 0.01;
@@ -650,6 +695,8 @@ export function createCarModel(
   // --- 7. SWEPT MULTI-LAYER LED PROJECTOR HEADLIGHTS ---
   const hlY = carId === 'rx7' ? 0.56 : 0.65;
   const hlW = carId === 'r34' ? 0.39 : 0.35;
+  const hlHousingGeo = buildSweptHeadlightHousing(hlW);
+  disposables.push(hlHousingGeo);
   for (const side of [-1, 1] as const) {
     const hx = side * (spec.width * 0.3);
     const hz = -halfL + samplePlanformZOffset(carId, spec, hx, true) + 0.08;
@@ -659,7 +706,7 @@ export function createCarModel(
     hlGrp.rotation.y = yaw;
     hlGrp.rotation.x = 0.22;
 
-    const housing = new THREE.Mesh(new THREE.BoxGeometry(hlW, 0.1, 0.14), glossBlackMat);
+    const housing = new THREE.Mesh(hlHousingGeo, glossBlackMat);
     hlGrp.add(housing);
     // Dual recessed LED projector barrels per side
     for (const px of [-0.075, 0.055]) {
@@ -794,11 +841,13 @@ export function createCarModel(
 
   const hoodVented = new THREE.Group();
   hoodVented.add(hoodCarbonMesh.clone());
+  const hoodVentGeo = buildLouveredHoodVent();
+  disposables.push(hoodVentGeo);
   for (const side of [-1, 1] as const) {
     const vx = side * (spec.width * 0.16);
     const vz = -halfL + 0.72;
     const vy = sampleBodyTopY(carId, spec, vx, vz) + 0.022;
-    const vent = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.024, 0.42), glossBlackMat);
+    const vent = new THREE.Mesh(hoodVentGeo, glossBlackMat);
     vent.position.set(vx, vy, vz);
     vent.rotation.x = 0.22;
     vent.rotation.y = side * -0.1;
@@ -971,7 +1020,8 @@ export function createCarModel(
     { x: halfTrack, z: rearZ, isFront: false, side: 1 },
   ];
 
-  for (const wp of wheelPositions) {
+  for (let wi = 0; wi < wheelPositions.length; wi++) {
+    const wp = wheelPositions[wi];
     const knuckle = new THREE.Group();
     const restPos = new THREE.Vector3(wp.x, wheelRadius, wp.z);
     knuckle.position.copy(restPos);
@@ -995,7 +1045,7 @@ export function createCarModel(
     rimLip.position.x = wp.side * 0.122;
     spinner.add(rimLip);
 
-    const disc = new THREE.Mesh(discGeo, brakeDiscMat);
+    const disc = new THREE.Mesh(discGeo, brakeDiscMats[wi]);
     disc.position.x = wp.side * 0.02;
     spinner.add(disc);
 
@@ -1166,6 +1216,7 @@ export function createCarModel(
     splitterGroups,
     wheelRimGroups,
     rimMaterial,
+    brakeDiscMats,
     flameCones,
     detailGroup,
     spec,
@@ -1193,7 +1244,19 @@ export function createCarModel(
         f.scale.set(scaleXY, scaleXY, scaleZ);
       }
     },
-    updateWheels: (steerAngle, spinDelta, camberDeg, rideHeight, wheelComp, chassisHeave = 0, chassisVib = 0) => {
+    setBrakeHeat: (heat) => {
+      for (let i = 0; i < brakeDiscMats.length; i++) {
+        const h = heat[i] ?? 0;
+        if (h <= 0.12) {
+          brakeDiscMats[i].emissiveIntensity = 0;
+        } else {
+          const glow = Math.min(1, (h - 0.12) / 0.88);
+          brakeDiscMats[i].emissiveIntensity = glow * glow * 3.1;
+          brakeDiscMats[i].emissive.setRGB(1.0, 0.14 + glow * 0.28, 0.02 + glow * 0.05);
+        }
+      }
+    },
+    updateWheels: (steerAngle, spinDelta, camberDeg, rideHeight, wheelComp, chassisHeave = 0, chassisVib = 0, wheelSpinDeltas) => {
       const camberRad = THREE.MathUtils.degToRad(camberDeg);
       const microVib = chassisVib > 0.01 ? (Math.sin(performance.now() * 0.055) * 0.0045 * chassisVib) : 0;
       bodyGroup.position.y = rideHeight + chassisHeave + microVib;
@@ -1204,7 +1267,7 @@ export function createCarModel(
         w.knuckle.rotation.order = 'YXZ';
         w.knuckle.rotation.y = w.isFront ? steerAngle : 0;
         w.knuckle.rotation.z = w.side * camberRad;
-        w.spinner.rotation.x -= spinDelta;
+        w.spinner.rotation.x -= wheelSpinDeltas ? wheelSpinDeltas[i] : spinDelta;
       }
     },
     setLodDistance: (distMeters) => {

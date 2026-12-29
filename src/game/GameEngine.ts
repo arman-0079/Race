@@ -278,15 +278,19 @@ export class GameEngine {
   private prevPitch = 0;
   private prevRoll = 0;
   private prevHeave = 0;
+  private prevAirHeight = 0;
   private prevSteer = 0;
   private prevWheelComp: [number, number, number, number] = [0, 0, 0, 0];
   private interpPos = new THREE.Vector3();
   private interpWheelComp: [number, number, number, number] = [0, 0, 0, 0];
+  private wheelSpinDeltas: [number, number, number, number] = [0, 0, 0, 0];
   private interpHeading = 0;
   private interpPitch = 0;
   private interpRoll = 0;
   private interpHeave = 0;
+  private interpAirHeight = 0;
   private interpSteer = 0;
+  private dustAccum = 0;
   private _substepHitPoint = new THREE.Vector3();
 
   private sunLight: THREE.DirectionalLight;
@@ -1282,24 +1286,24 @@ export class GameEngine {
     this.lakeReflector.setAtmosphere(reflAtm);
     this.roadReflector.setAtmosphere(reflAtm);
 
-    // Tune selective HDR bloom so snow/sky stay crisp while lamps, taillights & signs glow
+    // Tune disciplined selective HDR bloom so paint reflections, snow & sky stay crisp while lamps, rotors & taillights glow
     if (tod === 'midnight') {
-      this.baseBloomStrength = 0.62;
+      this.baseBloomStrength = 0.52;
       if (this.bloomPass) {
-        this.bloomPass.radius = 0.58;
-        this.bloomPass.threshold = 0.92;
+        this.bloomPass.radius = 0.52;
+        this.bloomPass.threshold = 1.02;
       }
     } else if (tod === 'dusk') {
-      this.baseBloomStrength = 0.44;
+      this.baseBloomStrength = 0.36;
       if (this.bloomPass) {
-        this.bloomPass.radius = 0.5;
-        this.bloomPass.threshold = 1.05;
+        this.bloomPass.radius = 0.44;
+        this.bloomPass.threshold = 1.16;
       }
     } else {
-      this.baseBloomStrength = 0.28;
+      this.baseBloomStrength = 0.22;
       if (this.bloomPass) {
-        this.bloomPass.radius = 0.42;
-        this.bloomPass.threshold = 1.25;
+        this.bloomPass.radius = 0.38;
+        this.bloomPass.threshold = 1.32;
       }
     }
     this.currentBloomStrength = this.photoMode ? this.photoSettings.bloom : this.baseBloomStrength;
@@ -1341,6 +1345,7 @@ export class GameEngine {
     this.prevPitch = this.state.bodyPitch;
     this.prevRoll = this.state.bodyRoll;
     this.prevHeave = this.state.chassisHeave;
+    this.prevAirHeight = this.state.airHeight;
     this.prevSteer = this.state.steerVisual;
     for (let i = 0; i < 4; i++) this.prevWheelComp[i] = this.state.wheelComp[i];
   }
@@ -1352,6 +1357,7 @@ export class GameEngine {
       this.interpPitch = this.state.bodyPitch;
       this.interpRoll = this.state.bodyRoll;
       this.interpHeave = this.state.chassisHeave;
+      this.interpAirHeight = this.state.airHeight;
       this.interpSteer = this.state.steerVisual;
       for (let i = 0; i < 4; i++) this.interpWheelComp[i] = this.state.wheelComp[i];
     } else {
@@ -1360,14 +1366,18 @@ export class GameEngine {
       this.interpPitch = THREE.MathUtils.lerp(this.prevPitch, this.state.bodyPitch, alpha);
       this.interpRoll = THREE.MathUtils.lerp(this.prevRoll, this.state.bodyRoll, alpha);
       this.interpHeave = THREE.MathUtils.lerp(this.prevHeave, this.state.chassisHeave, alpha);
+      this.interpAirHeight = THREE.MathUtils.lerp(this.prevAirHeight, this.state.airHeight, alpha);
       this.interpSteer = THREE.MathUtils.lerp(this.prevSteer, this.state.steerVisual, alpha);
       for (let i = 0; i < 4; i++) {
         this.interpWheelComp[i] = THREE.MathUtils.lerp(this.prevWheelComp[i], this.state.wheelComp[i], alpha);
       }
     }
-    this.carRig.root.position.copy(this.interpPos);
+    this.carRig.root.position.set(this.interpPos.x, this.interpPos.y + this.interpAirHeight, this.interpPos.z);
     this.carRig.root.rotation.set(0, this.interpHeading, 0);
     this.carRig.bodyGroup.rotation.set(this.interpPitch, 0, this.interpRoll);
+    this.carRig.contactShadowMesh.position.y = 0.04 - this.interpAirHeight;
+    (this.carRig.contactShadowMesh.material as THREE.MeshBasicMaterial).opacity =
+      Math.max(0.28, 0.72 - this.interpAirHeight * 1.4);
   }
 
   private scheduleTick() {
@@ -1522,9 +1532,12 @@ export class GameEngine {
       this.orbitAngle += dt * 0.19;
     }
 
-    // Sync interpolated car transform, independent 4-corner suspension & spinning wheels
+    // Sync interpolated car transform, independent 4-corner suspension, per-wheel omega spin & brake rotor glow
     this.syncCarTransform(simRunning ? interpAlpha : 1);
     const wheelSpinDelta = simRunning ? (this.state.vForward * dt) / (this.carRig.wheels[0]?.radius || 0.34) : 0;
+    for (let i = 0; i < 4; i++) {
+      this.wheelSpinDeltas[i] = simRunning ? this.state.wheelOmega[i] * dt : 0;
+    }
     this.carRig.updateWheels(
       this.interpSteer,
       wheelSpinDelta,
@@ -1532,8 +1545,10 @@ export class GameEngine {
       this.tuning.rideHeight,
       this.interpWheelComp,
       this.interpHeave,
-      simRunning ? this.state.chassisVib : 0
+      simRunning ? this.state.chassisVib : 0,
+      this.wheelSpinDeltas
     );
+    this.carRig.setBrakeHeat(this.state.brakeHeat);
 
     // Dynamic lights, volumetric headlight/brake haze & exhaust flames
     const braking = this.photoMode ? false : ctrl.brake || ctrl.handbrake;
@@ -1564,8 +1579,18 @@ export class GameEngine {
     );
 
     if (simRunning) {
-      const isSkidding = this.state.slipRatio > 0.14 || (ctrl.handbrake && this.state.speedKmh > 18);
-      this.effects.updateSkids(this._rearL, this._rearR, this._right, isSkidding, this.state.slipRatio);
+      const rearLOnShoulder = this.state.wheelSurface[2] === 'shoulder' && this.state.wheelGrounded[2];
+      const rearROnShoulder = this.state.wheelSurface[3] === 'shoulder' && this.state.wheelGrounded[3];
+      const onPaved = this.state.wheelSurface[2] !== 'shoulder' && this.state.wheelSurface[3] !== 'shoulder';
+      const isSkidding = (this.state.slipRatio > 0.14 || (ctrl.handbrake && this.state.speedKmh > 18) || (this.state.absActive && this.state.speedKmh > 25))
+        && (this.state.wheelGrounded[2] || this.state.wheelGrounded[3]);
+      this.effects.updateSkids(
+        this._rearL,
+        this._rearR,
+        this._right,
+        isSkidding && onPaved,
+        Math.max(this.state.slipRatio, this.state.absActive ? 0.42 : 0)
+      );
 
       if (isSkidding) {
         this.smokeAccum += dt * (12 + this.state.slipRatio * 24);
@@ -1574,10 +1599,21 @@ export class GameEngine {
           if (wp.rainIntensity > 0.4 && Math.random() < 0.55) {
             this.effects.spawnRainSpray(this._rearL, this.state.velocity, this.state.slipRatio);
             this.effects.spawnRainSpray(this._rearR, this.state.velocity, this.state.slipRatio);
-          } else {
+          } else if (onPaved) {
             this.effects.spawnSmoke(this._rearL, this.state.velocity, this.state.slipRatio);
             this.effects.spawnSmoke(this._rearR, this.state.velocity, this.state.slipRatio);
           }
+        }
+      }
+
+      // Warm gravel dust plume when clipping the worn outer shoulder at speed
+      if ((rearLOnShoulder || rearROnShoulder) && this.state.speedKmh > 22 && !this.inTunnel) {
+        const dustInt = Math.min(1, (this.state.speedKmh / 95) + (this.state.isDrifting ? 0.35 : 0));
+        this.dustAccum += dt * (14 * dustInt);
+        while (this.dustAccum >= 1) {
+          this.dustAccum -= 1;
+          if (rearLOnShoulder) this.effects.spawnDust(this._rearL, this.state.velocity, dustInt);
+          if (rearROnShoulder) this.effects.spawnDust(this._rearR, this.state.velocity, dustInt);
         }
       }
 

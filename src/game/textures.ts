@@ -193,7 +193,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const aspAO = new Float32Array(aspW * aspH);
 
   const rng = mulberry32(4242);
-  const stride = 4;
+  const stride = 2;
 
   for (let y = 0; y < aspH; y += stride) {
     const v = y / aspH;
@@ -206,7 +206,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       const wetMask = smoothstep(0.54, 0.70, puddle);
       // Hairline tar-sealed cracks
       const crackNoise = Math.abs(tileableFbm2D(u, v, 6, 3, 229) - 0.5);
-      const crackMask = 1 - smoothstep(0.007, 0.019, crackNoise);
+      const crackMask = 1 - smoothstep(0.006, 0.017, crackNoise);
 
       for (let dy = 0; dy < stride; dy++) {
         for (let dx = 0; dx < stride; dx++) {
@@ -216,25 +216,63 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
           const idx = pIdx * 4;
           // Per-pixel mineral quartz aggregate sparkle & dark bitumen micro-pits
           const chip = rng();
-          const sparkle = chip > 0.945 ? 18 : chip < 0.08 ? -9 : (chip - 0.5) * 14;
-          const baseV = 27 + macro * 17 + grain * 18 + grit * 9 + sparkle - wetMask * 14 - crackMask * 15;
-          aspData[idx] = Math.max(9, Math.min(96, baseV));
-          aspData[idx + 1] = Math.max(10, Math.min(98, baseV + 2));
-          aspData[idx + 2] = Math.max(13, Math.min(106, baseV + 6));
+          const sparkle = chip > 0.945 ? 19 : chip < 0.085 ? -10 : (chip - 0.5) * 15;
+          const baseV = 27 + macro * 17 + grain * 18 + grit * 9 + sparkle - wetMask * 14 - crackMask * 16;
+          aspData[idx] = Math.max(9, Math.min(98, baseV));
+          aspData[idx + 1] = Math.max(10, Math.min(100, baseV + 2));
+          aspData[idx + 2] = Math.max(13, Math.min(108, baseV + 6));
           aspData[idx + 3] = 255;
 
-          const dryRough = 0.84 - macro * 0.12 + (grain - 0.5) * 0.14 - (chip > 0.94 ? 0.24 : 0);
-          aspRough[pIdx] = Math.max(0.07, Math.min(0.96, dryRough * (1 - wetMask * 0.84) + crackMask * 0.12));
+          const dryRough = 0.85 - macro * 0.12 + (grain - 0.5) * 0.14 - (chip > 0.94 ? 0.24 : 0);
+          aspRough[pIdx] = Math.max(0.07, Math.min(0.96, dryRough * (1 - wetMask * 0.84) + crackMask * 0.14));
           aspHeight[pIdx] = Math.max(
             0,
-            Math.min(1, 0.44 + grain * 0.28 + grit * 0.18 + (chip - 0.5) * 0.14 + (macro - 0.5) * 0.12 - wetMask * 0.1 - crackMask * 0.38)
+            Math.min(1, 0.44 + grain * 0.28 + grit * 0.18 + (chip - 0.5) * 0.15 + (macro - 0.5) * 0.12 - wetMask * 0.1 - crackMask * 0.42)
           );
-          aspAO[pIdx] = Math.max(0.42, Math.min(1, 0.95 - crackMask * 0.45 - (chip < 0.08 ? 0.12 : 0) - (1 - grain) * 0.12));
+          aspAO[pIdx] = Math.max(0.38, Math.min(1, 0.96 - crackMask * 0.48 - (chip < 0.085 ? 0.14 : 0) - (1 - grain) * 0.14));
         }
       }
     }
   }
   actx.putImageData(aspImg, 0, 0);
+
+  // Subtle repaired asphalt tar patches with glossy bitumen border seams
+  const tarPatches = [
+    { x: 180, y: 120, w: 128, h: 170 },
+    { x: 640, y: 420, w: 164, h: 124 },
+    { x: 260, y: 720, w: 112, h: 180 },
+    { x: 580, y: 80, w: 132, h: 140 },
+  ];
+  for (const tp of tarPatches) {
+    actx.fillStyle = 'rgba(18,20,25,0.42)';
+    actx.fillRect(tp.x, tp.y, tp.w, tp.h);
+    actx.strokeStyle = 'rgba(8,9,12,0.72)';
+    actx.lineWidth = 4;
+    actx.strokeRect(tp.x, tp.y, tp.w, tp.h);
+    for (let py = tp.y; py < Math.min(aspH, tp.y + tp.h); py++) {
+      for (let px = tp.x; px < Math.min(aspW, tp.x + tp.w); px++) {
+        const idx = py * aspW + px;
+        const onBorder = px - tp.x < 4 || tp.x + tp.w - px < 5 || py - tp.y < 4 || tp.y + tp.h - py < 5;
+        aspRough[idx] = onBorder ? 0.16 : Math.max(0.18, aspRough[idx] * 0.72);
+        aspHeight[idx] = onBorder ? Math.max(0, aspHeight[idx] - 0.18) : Math.min(1, aspHeight[idx] + 0.05);
+      }
+    }
+  }
+
+  // Subtle gravel/dust shoulder transition along outer road margins
+  const drawDustMargin = (fromLeft: boolean) => {
+    const w = 96;
+    const grad = fromLeft
+      ? actx.createLinearGradient(0, 0, w, 0)
+      : actx.createLinearGradient(aspW, 0, aspW - w, 0);
+    grad.addColorStop(0, 'rgba(92,80,64,0.42)');
+    grad.addColorStop(0.55, 'rgba(84,74,60,0.18)');
+    grad.addColorStop(1, 'rgba(84,74,60,0)');
+    actx.fillStyle = grad;
+    actx.fillRect(fromLeft ? 0 : aspW - w, 0, w, aspH);
+  };
+  drawDustMargin(true);
+  drawDustMargin(false);
 
   // Polished tire-track wear & laid-down drift rubber bands
   const drawTrackBand = (cx: number, width: number, alpha: number) => {
@@ -320,7 +358,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
 
   const asphaltMap = register(aspCanvas, true);
-  const asphaltNormal = register(heightfieldToNormalCanvas(aspHeight, aspW, aspH, 2.5, true), false);
+  const asphaltNormal = register(heightfieldToNormalCanvas(aspHeight, aspW, aspH, 3.0, true), false);
   const asphaltRoughness = register(makeGrayscaleCanvas(aspRough, aspW, aspH), false);
   const asphaltAO = register(makeGrayscaleCanvas(aspAO, aspW, aspH), false, 1, 1, false, 0);
 
@@ -542,8 +580,8 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const brakeDiscRoughness = register(makeGrayscaleCanvas(bdRough, bdS, bdS), false, 1, 1, true);
   const brakeDiscMetalness = register(makeGrayscaleCanvas(bdMetal, bdS, bdS), false, 1, 1, true);
 
-  // --- 5. TERRAIN PBR (256x256 seamless basalt, moss & humus) ---
-  const terS = 256;
+  // --- 5. TERRAIN PBR (512x512 seamless basalt, moss, scree & humus) ---
+  const terS = 512;
   const terCanvas = document.createElement('canvas');
   terCanvas.width = terS;
   terCanvas.height = terS;
@@ -551,53 +589,54 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const terImg = tctx.createImageData(terS, terS);
   const terHeight = new Float32Array(terS * terS);
   const terRough = new Float32Array(terS * terS);
+  const terRng = mulberry32(3191);
 
   for (let y = 0; y < terS; y += 2) {
     const v = y / terS;
     for (let x = 0; x < terS; x += 2) {
       const u = x / terS;
-      const n1 = tileableFbm2D(u, v, 4, 4, 303);
-      const n2 = domainWarpTileable2D(u, v, 3, 0.18, 409);
-      const fine = tileableFbm2D(u, v, 18, 2, 509);
+      const n1 = tileableFbm2D(u, v, 5, 4, 303);
+      const n2 = domainWarpTileable2D(u, v, 4, 0.2, 409);
+      const fine = tileableFbm2D(u, v, 24, 3, 509);
       const mossMask = smoothstep(0.32, 0.68, n2);
-      const rockMask = smoothstep(0.55, 0.85, n1);
+      const rockMask = smoothstep(0.53, 0.84, n1);
 
       let r = 46 + n1 * 24;
       let g = 42 + n1 * 22;
       let b = 34 + n1 * 18;
-      r = r * (1 - mossMask) + (30 + n1 * 26) * mossMask;
-      g = g * (1 - mossMask) + (58 + n1 * 34) * mossMask;
-      b = b * (1 - mossMask) + (28 + n1 * 20) * mossMask;
-      r = r * (1 - rockMask * 0.7) + (64 + n2 * 28) * (rockMask * 0.7);
-      g = g * (1 - rockMask * 0.7) + (67 + n2 * 28) * (rockMask * 0.7);
-      b = b * (1 - rockMask * 0.7) + (64 + n2 * 26) * (rockMask * 0.7);
+      r = r * (1 - mossMask) + (28 + n1 * 28) * mossMask;
+      g = g * (1 - mossMask) + (58 + n1 * 36) * mossMask;
+      b = b * (1 - mossMask) + (26 + n1 * 20) * mossMask;
+      r = r * (1 - rockMask * 0.72) + (68 + n2 * 30) * (rockMask * 0.72);
+      g = g * (1 - rockMask * 0.72) + (71 + n2 * 30) * (rockMask * 0.72);
+      b = b * (1 - rockMask * 0.72) + (68 + n2 * 28) * (rockMask * 0.72);
 
-      const hVal = Math.max(0, Math.min(1, n1 * 0.52 + n2 * 0.28 + fine * 0.2));
-      // Basalt rock patches catch slightly sharper sky specular than velvety moss
-      const rVal = Math.max(0.68, Math.min(0.98, 0.96 - rockMask * 0.24 + (fine - 0.5) * 0.08));
+      const hBase = n1 * 0.48 + n2 * 0.28 + fine * 0.24;
+      const rBase = 0.96 - rockMask * 0.26 + (fine - 0.5) * 0.08;
 
       for (let dy = 0; dy < 2; dy++) {
         for (let dx = 0; dx < 2; dx++) {
           const pIdx = (y + dy) * terS + (x + dx);
           const idx = pIdx * 4;
-          terImg.data[idx] = r;
-          terImg.data[idx + 1] = g;
-          terImg.data[idx + 2] = b;
+          const pebble = (terRng() - 0.5) * 14;
+          terImg.data[idx] = Math.max(8, Math.min(255, r + pebble));
+          terImg.data[idx + 1] = Math.max(8, Math.min(255, g + pebble));
+          terImg.data[idx + 2] = Math.max(8, Math.min(255, b + pebble));
           terImg.data[idx + 3] = 255;
-          terHeight[pIdx] = hVal;
-          terRough[pIdx] = rVal;
+          terHeight[pIdx] = Math.max(0, Math.min(1, hBase + pebble * 0.008));
+          terRough[pIdx] = Math.max(0.64, Math.min(0.98, rBase));
         }
       }
     }
   }
   tctx.putImageData(terImg, 0, 0);
   const terrainMap = register(terCanvas, true, 34, 34);
-  const terrainNormal = register(heightfieldToNormalCanvas(terHeight, terS, terS, 3.4, true), false, 34, 34);
+  const terrainNormal = register(heightfieldToNormalCanvas(terHeight, terS, terS, 3.8, true), false, 34, 34);
   const terrainRoughness = register(makeGrayscaleCanvas(terRough, terS, terS), false, 34, 34);
 
-  // --- 6. GUARDRAIL W-BEAM GALVANIZED METAL PBR (256x128) ---
-  const grW = 256;
-  const grH = 128;
+  // --- 6. GUARDRAIL W-BEAM GALVANIZED METAL PBR (512x256) ---
+  const grW = 512;
+  const grH = 256;
   const grCanvas = document.createElement('canvas');
   grCanvas.width = grW;
   grCanvas.height = grH;
@@ -607,7 +646,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const gg = gctx.createLinearGradient(0, 0, 0, grH);
   gg.addColorStop(0, '#9aa2ad');
   gg.addColorStop(0.22, '#dce2ea');
-  gg.addColorStop(0.5, '#6d7580');
+  gg.addColorStop(0.5, '#68707b');
   gg.addColorStop(0.78, '#d4dbe4');
   gg.addColorStop(1, '#78818c');
   gctx.fillStyle = gg;
@@ -616,49 +655,59 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const grHeight = new Float32Array(grW * grH);
   const grRough = new Float32Array(grW * grH);
   const grMetal = new Float32Array(grW * grH);
-  for (let y = 0; y < grH; y++) {
+  for (let y = 0; y < grH; y += 2) {
     const ny = y / grH;
     // W-beam corrugated profile: two horizontal crests + central valley
     const wProfile = 0.5 + 0.5 * Math.cos((ny - 0.25) * Math.PI * 4);
-    for (let x = 0; x < grW; x++) {
-      const i = y * grW + x;
-      const grime = tileableFbm2D(x / grW, ny, 8, 2, 353);
-      grHeight[i] = wProfile * 0.8 + grime * 0.1;
-      grRough[i] = 0.26 + grime * 0.28;
-      grMetal[i] = 0.88 - grime * 0.26;
+    for (let x = 0; x < grW; x += 2) {
+      const grime = tileableFbm2D(x / grW, ny, 10, 2, 353);
+      const spangle = (trng() - 0.5) * 0.09;
+      for (let dy = 0; dy < 2; dy++) {
+        for (let dx = 0; dx < 2; dx++) {
+          const i = (y + dy) * grW + (x + dx);
+          grHeight[i] = Math.max(0, Math.min(1, wProfile * 0.8 + grime * 0.12 + spangle * 0.3));
+          grRough[i] = Math.max(0.18, Math.min(0.8, 0.24 + grime * 0.28 + Math.abs(spangle) * 0.4));
+          grMetal[i] = Math.max(0.45, Math.min(0.95, 0.9 - grime * 0.28));
+        }
+      }
     }
   }
-  gctx.fillStyle = 'rgba(20,22,26,0.14)';
-  for (let i = 0; i < 48; i++) {
-    gctx.fillRect(trng() * grW, trng() * grH, 12 + trng() * 28, 2 + trng() * 4);
+  // Horizontal tire-scuff & scrape marks along W-beam crest
+  gctx.fillStyle = 'rgba(20,22,26,0.16)';
+  for (let i = 0; i < 64; i++) {
+    gctx.fillRect(trng() * grW, trng() * grH, 24 + trng() * 58, 2 + trng() * 5);
   }
-  // Raised galvanized bolt heads
-  gctx.fillStyle = '#484f59';
-  for (const bx of [32, 128, 224]) {
+  // Raised galvanized bolt heads & washers
+  for (const bx of [64, 256, 448]) {
+    gctx.fillStyle = '#3d444f';
     gctx.beginPath();
-    gctx.arc(bx, 64, 5.5, 0, Math.PI * 2);
+    gctx.arc(bx, 128, 12, 0, Math.PI * 2);
     gctx.fill();
-    for (let oy = -6; oy <= 6; oy++) {
-      for (let ox = -6; ox <= 6; ox++) {
+    gctx.fillStyle = '#6f7885';
+    gctx.beginPath();
+    gctx.arc(bx, 128, 7.5, 0, Math.PI * 2);
+    gctx.fill();
+    for (let oy = -12; oy <= 12; oy++) {
+      for (let ox = -12; ox <= 12; ox++) {
         const d2 = ox * ox + oy * oy;
-        if (d2 <= 32) {
+        if (d2 <= 144) {
           const px = Math.max(0, Math.min(grW - 1, bx + ox));
-          const py = Math.max(0, Math.min(grH - 1, 64 + oy));
+          const py = Math.max(0, Math.min(grH - 1, 128 + oy));
           const idx = py * grW + px;
-          grHeight[idx] = Math.min(1, 0.88 + (1 - d2 / 36) * 0.12);
-          grRough[idx] = 0.42;
-          grMetal[idx] = 0.82;
+          grHeight[idx] = Math.min(1, 0.86 + (1 - d2 / 144) * 0.14);
+          grRough[idx] = 0.4;
+          grMetal[idx] = 0.84;
         }
       }
     }
   }
   const guardrailMap = register(grCanvas, true);
-  const guardrailNormal = register(heightfieldToNormalCanvas(grHeight, grW, grH, 3.6, true), false);
+  const guardrailNormal = register(heightfieldToNormalCanvas(grHeight, grW, grH, 3.8, true), false);
   const guardrailRoughness = register(makeGrayscaleCanvas(grRough, grW, grH), false);
   const guardrailMetalness = register(makeGrayscaleCanvas(grMetal, grW, grH), false);
 
-  // --- 7. WEATHERED FORMWORK CONCRETE PBR (256x256) ---
-  const ccS = 256;
+  // --- 7. WEATHERED FORMWORK CONCRETE PBR (512x512) ---
+  const ccS = 512;
   const concCanvas = document.createElement('canvas');
   concCanvas.width = ccS;
   concCanvas.height = ccS;
@@ -668,22 +717,27 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const concRough = new Float32Array(ccS * ccS);
 
   for (let y = 0; y < ccS; y += 2) {
+    const ny = y / ccS;
+    const mossBand = Math.max(0, (ny - 0.72) / 0.28);
     for (let x = 0; x < ccS; x += 2) {
-      const n = tileableFbm2D(x / ccS, y / ccS, 4, 4, 617);
-      const pores = tileableFbm2D(x / ccS, y / ccS, 24, 2, 653);
-      const streak = tileableFbm2D(x / ccS, y / (ccS * 2), 8, 2, 701);
-      const v = Math.max(36, Math.min(172, 74 + n * 48 - streak * 26 + (pores - 0.5) * 14));
-      const hVal = Math.max(0, Math.min(1, 0.45 + n * 0.25 + pores * 0.26 - streak * 0.1));
-      // Vertical rain-runoff streaks lower concrete roughness slightly
-      const rVal = Math.max(0.6, Math.min(0.96, 0.92 - streak * 0.22 + (pores - 0.5) * 0.08));
+      const n = tileableFbm2D(x / ccS, ny, 5, 4, 617);
+      const pores = tileableFbm2D(x / ccS, ny, 28, 3, 653);
+      const streak = tileableFbm2D(x / ccS, y / (ccS * 2), 10, 2, 701);
+      const v = Math.max(32, Math.min(176, 76 + n * 48 - streak * 28 + (pores - 0.5) * 16));
+      const hVal = Math.max(0, Math.min(1, 0.46 + n * 0.24 + pores * 0.28 - streak * 0.1));
+      const rVal = Math.max(0.56, Math.min(0.96, 0.92 - streak * 0.24 + (pores - 0.5) * 0.08 + mossBand * 0.08));
+
+      const rr = v * (1 - mossBand * 0.28) + 34 * (mossBand * 0.28);
+      const gg = (v + 2) * (1 - mossBand * 0.16) + 54 * (mossBand * 0.16);
+      const bb = (v + 6) * (1 - mossBand * 0.34) + 30 * (mossBand * 0.34);
 
       for (let dy = 0; dy < 2; dy++) {
         for (let dx = 0; dx < 2; dx++) {
           const pIdx = (y + dy) * ccS + (x + dx);
           const idx = pIdx * 4;
-          concImg.data[idx] = v;
-          concImg.data[idx + 1] = v + 2;
-          concImg.data[idx + 2] = v + 6;
+          concImg.data[idx] = rr;
+          concImg.data[idx + 1] = gg;
+          concImg.data[idx + 2] = bb;
           concImg.data[idx + 3] = 255;
           concHeight[pIdx] = hVal;
           concRough[pIdx] = rVal;
@@ -693,32 +747,55 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
   cctx.putImageData(concImg, 0, 0);
   // Recessed formwork seams in albedo & height
-  cctx.strokeStyle = 'rgba(22,26,32,0.52)';
-  cctx.lineWidth = 2;
-  for (let y = 0; y <= ccS; y += 64) {
+  cctx.strokeStyle = 'rgba(20,24,30,0.56)';
+  cctx.lineWidth = 3;
+  for (let y = 0; y <= ccS; y += 128) {
     cctx.beginPath();
     cctx.moveTo(0, y);
     cctx.lineTo(ccS, y);
     cctx.stroke();
     for (let x = 0; x < ccS; x++) {
       const py = Math.min(ccS - 1, y);
-      concHeight[py * ccS + x] = 0.08;
-      if (py + 1 < ccS) concHeight[(py + 1) * ccS + x] = 0.16;
+      concHeight[py * ccS + x] = 0.06;
+      if (py + 1 < ccS) concHeight[(py + 1) * ccS + x] = 0.14;
+      if (py + 2 < ccS) concHeight[(py + 2) * ccS + x] = 0.2;
     }
   }
-  for (let x = 0; x <= ccS; x += 128) {
+  for (let x = 0; x <= ccS; x += 256) {
     cctx.beginPath();
     cctx.moveTo(x, 0);
     cctx.lineTo(x, ccS);
     cctx.stroke();
     for (let y = 0; y < ccS; y++) {
       const px = Math.min(ccS - 1, x);
-      concHeight[y * ccS + px] = 0.08;
-      if (px + 1 < ccS) concHeight[y * ccS + px + 1] = 0.16;
+      concHeight[y * ccS + px] = 0.06;
+      if (px + 1 < ccS) concHeight[y * ccS + px + 1] = 0.14;
+      if (px + 2 < ccS) concHeight[y * ccS + px + 2] = 0.2;
+    }
+  }
+  // Formwork tie-rod cone holes with subtle rust drips
+  for (let y = 64; y < ccS; y += 128) {
+    for (let x = 64; x < ccS; x += 128) {
+      const drip = cctx.createLinearGradient(x, y, x, y + 48);
+      drip.addColorStop(0, 'rgba(72,44,24,0.42)');
+      drip.addColorStop(1, 'rgba(72,44,24,0)');
+      cctx.fillStyle = drip;
+      cctx.fillRect(x - 4, y, 8, 48);
+      cctx.fillStyle = 'rgba(18,20,24,0.72)';
+      cctx.beginPath();
+      cctx.arc(x, y, 5, 0, Math.PI * 2);
+      cctx.fill();
+      for (let oy = -5; oy <= 5; oy++) {
+        for (let ox = -5; ox <= 5; ox++) {
+          if (ox * ox + oy * oy <= 25) {
+            concHeight[(y + oy) * ccS + (x + ox)] = 0.04;
+          }
+        }
+      }
     }
   }
   const concreteMap = register(concCanvas, true, 2, 1);
-  const concreteNormal = register(heightfieldToNormalCanvas(concHeight, ccS, ccS, 3.0, true), false, 2, 1);
+  const concreteNormal = register(heightfieldToNormalCanvas(concHeight, ccS, ccS, 3.4, true), false, 2, 1);
   const concreteRoughness = register(makeGrayscaleCanvas(concRough, ccS, ccS), false, 2, 1);
 
   // --- 8. MOSSY JAPANESE GRANITE STONE PBR (toro lanterns & boulders, 256x256) ---

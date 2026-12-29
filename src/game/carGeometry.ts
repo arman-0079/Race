@@ -60,6 +60,20 @@ export function safeMerge(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
   return merged;
 }
 
+/** Computes MikkTSpace-style vertex tangents safely when position, normal, uv, and index are valid */
+export function tryComputeTangents(geo: THREE.BufferGeometry): void {
+  if (!geo.index) return;
+  const pos = geo.attributes.position;
+  const norm = geo.attributes.normal;
+  const uv = geo.attributes.uv;
+  if (!pos || !norm || !uv || pos.count < 3) return;
+  try {
+    geo.computeTangents();
+  } catch {
+    // Fallback cleanly if a degenerate UV triangle prevents tangent generation
+  }
+}
+
 interface BodyStation {
   halfWBot: number;
   halfWMid: number;
@@ -394,6 +408,7 @@ export function buildSculptedBodyShell(carId: CarId, spec: CarSpec, wheelRadius:
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
+  tryComputeTangents(geo);
   geo.computeBoundingSphere();
   return geo;
 }
@@ -599,6 +614,7 @@ export function buildSculptedRoofPanel(carId: CarId, spec: CarSpec): THREE.Buffe
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
+  tryComputeTangents(geo);
   return geo;
 }
 
@@ -683,6 +699,7 @@ export function buildSculptedHoodPanel(carId: CarId, spec: CarSpec): THREE.Buffe
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
+  tryComputeTangents(geo);
   return geo;
 }
 
@@ -911,4 +928,205 @@ export function buildConcaveSpoke(radius: number, widthRoot: number, widthTip: n
   pos.needsUpdate = true;
   geo.computeVertexNormals();
   return geo;
+}
+
+/** Builds a beveled aerodynamic side skirt rocker blade with integrated rear kick-up winglet */
+export function buildSculptedSideSkirt(side: -1 | 1, length: number): THREE.BufferGeometry {
+  const halfL = length * 0.5;
+  const shape = new THREE.Shape();
+  shape.moveTo(-halfL, 0);
+  shape.lineTo(halfL - 0.18, 0);
+  shape.quadraticCurveTo(halfL - 0.04, 0.015, halfL + 0.06, 0.13);
+  shape.lineTo(halfL, 0.145);
+  shape.quadraticCurveTo(halfL - 0.12, 0.055, halfL - 0.24, 0.048);
+  shape.lineTo(-halfL + 0.04, 0.044);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.125,
+    bevelEnabled: true,
+    bevelThickness: 0.01,
+    bevelSize: 0.008,
+    bevelSegments: 2,
+  });
+  geo.translate(0, 0, -0.0625);
+  geo.rotateY(side === 1 ? -Math.PI / 2 : Math.PI / 2);
+  if (side === -1) {
+    // Keep front-to-rear orientation identical on left side
+    geo.rotateY(Math.PI);
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Builds a curved contoured rear bumper corner aero flick/spat */
+export function buildRearCornerSpat(side: -1 | 1): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.14, 0);
+  shape.lineTo(0.14, 0);
+  shape.quadraticCurveTo(0.12, 0.075, 0.02, 0.115);
+  shape.lineTo(-0.12, 0.055);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.065,
+    bevelEnabled: true,
+    bevelThickness: 0.012,
+    bevelSize: 0.009,
+    bevelSegments: 2,
+  });
+  geo.translate(0, 0, -0.0325);
+  geo.rotateY(side === 1 ? -Math.PI / 2 : Math.PI / 2);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Builds a tapered sculpted underbody rear diffuser pan */
+export function buildSculptedDiffuser(width: number): THREE.BufferGeometry {
+  const hw = width * 0.5;
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw, 0);
+  shape.lineTo(hw, 0);
+  shape.quadraticCurveTo(hw * 0.94, 0.15, hw * 0.84, 0.175);
+  shape.lineTo(-hw * 0.84, 0.175);
+  shape.quadraticCurveTo(-hw * 0.94, 0.15, -hw, 0);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.25,
+    bevelEnabled: true,
+    bevelThickness: 0.012,
+    bevelSize: 0.01,
+    bevelSegments: 2,
+  });
+  geo.translate(0, 0, -0.125);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Builds a swept aero vortex strake fin for the rear diffuser */
+export function buildDiffuserStrake(): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.14, 0);
+  shape.lineTo(0.11, 0);
+  shape.lineTo(0.14, 0.155);
+  shape.quadraticCurveTo(0.02, 0.165, -0.14, 0.05);
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.016,
+    bevelEnabled: true,
+    bevelThickness: 0.004,
+    bevelSize: 0.004,
+    bevelSegments: 2,
+  });
+  geo.translate(0, 0, -0.008);
+  geo.rotateY(-Math.PI / 2);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Builds a beveled aerodynamic swept headlight housing bucket */
+export function buildSweptHeadlightHousing(width: number): THREE.BufferGeometry {
+  const hw = width * 0.5;
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw, -0.044);
+  shape.quadraticCurveTo(0, -0.056, hw, -0.036);
+  shape.lineTo(hw * 0.92, 0.046);
+  shape.quadraticCurveTo(-hw * 0.15, 0.058, -hw * 0.95, 0.038);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.12,
+    bevelEnabled: true,
+    bevelThickness: 0.012,
+    bevelSize: 0.01,
+    bevelSegments: 2,
+  });
+  geo.translate(0, 0, -0.06);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Builds a contoured dashboard cowl with driver-side RHD gauge binnacle arch */
+export function buildDashCowl(width: number): THREE.BufferGeometry {
+  const hw = width * 0.5;
+  const shape = new THREE.Shape();
+  shape.moveTo(-hw, -0.1);
+  shape.lineTo(hw, -0.1);
+  shape.lineTo(hw * 0.96, 0.08);
+  // Subtle curved gauge binnacle bump on RHD (+X) side
+  shape.quadraticCurveTo(hw * 0.65, 0.19, hw * 0.25, 0.11);
+  shape.quadraticCurveTo(-hw * 0.2, 0.09, -hw * 0.96, 0.07);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.38,
+    bevelEnabled: true,
+    bevelThickness: 0.025,
+    bevelSize: 0.022,
+    bevelSegments: 2,
+  });
+  geo.translate(0, 0, -0.19);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Builds a sculpted bolstered motorsport bucket seat shell merged from cushion, side bolsters & headrest */
+export function buildBucketSeatShell(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const baseCushion = new THREE.BoxGeometry(0.32, 0.085, 0.42);
+  baseCushion.translate(0, 0.6, 0.14);
+  parts.push(baseCushion);
+
+  const backShape = new THREE.Shape();
+  backShape.moveTo(-0.18, 0);
+  backShape.lineTo(0.18, 0);
+  backShape.quadraticCurveTo(0.24, 0.24, 0.2, 0.48);
+  backShape.quadraticCurveTo(0, 0.54, -0.2, 0.48);
+  backShape.quadraticCurveTo(-0.24, 0.24, -0.18, 0);
+  backShape.closePath();
+  const backrest = new THREE.ExtrudeGeometry(backShape, {
+    depth: 0.068,
+    bevelEnabled: true,
+    bevelThickness: 0.018,
+    bevelSize: 0.014,
+    bevelSegments: 2,
+  });
+  backrest.translate(0, 0.62, 0.31);
+  backrest.rotateX(-0.19);
+  parts.push(backrest);
+
+  for (const s of [-1, 1] as const) {
+    // Deep thigh side bolster
+    const thigh = new THREE.BoxGeometry(0.068, 0.125, 0.4);
+    thigh.rotateZ(s * -0.28);
+    thigh.translate(s * 0.175, 0.64, 0.14);
+    parts.push(thigh);
+
+    // Ribcage / torso side bolster curving forward
+    const wing = new THREE.BoxGeometry(0.072, 0.36, 0.14);
+    wing.rotateY(s * -0.34);
+    wing.rotateX(-0.19);
+    wing.translate(s * 0.195, 0.84, 0.28);
+    parts.push(wing);
+  }
+
+  const merged = safeMerge(parts);
+  for (const g of parts) g.dispose();
+  return merged;
+}
+
+/** Builds a chamfered motorsport louvered hood heat extractor bezel */
+export function buildLouveredHoodVent(): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+  const frame = new THREE.BoxGeometry(0.24, 0.022, 0.42);
+  parts.push(frame);
+  for (let i = -2; i <= 2; i++) {
+    const slat = new THREE.BoxGeometry(0.2, 0.012, 0.036);
+    slat.rotateX(0.42);
+    slat.translate(0, 0.016, i * 0.068);
+    parts.push(slat);
+  }
+  const merged = safeMerge(parts);
+  for (const g of parts) g.dispose();
+  return merged;
 }

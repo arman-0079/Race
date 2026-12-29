@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import type { CarSpec, InputState, TuningConfig } from './types';
 import type { TougeTrack } from './track';
 
+export type RoadSurfaceType = 'asphalt' | 'curb' | 'shoulder' | 'tunnel';
+
 export interface DriftPhysicsState {
   position: THREE.Vector3;
   velocity: THREE.Vector3;
@@ -11,12 +13,18 @@ export interface DriftPhysicsState {
   bodyPitch: number;
   bodyRoll: number;
   chassisHeave: number;     // meters (dynamic vertical suspension travel)
-  wheelComp: [number, number, number, number]; // FL, FR, RL, RR suspension compression (m)
+  airHeight: number;        // meters (airborne chassis height above road surface)
+  wheelComp: [number, number, number, number]; // FL, FR, RL, RR suspension compression (m, negative = droop)
   wheelLoad: [number, number, number, number]; // FL, FR, RL, RR normalized vertical tire load (1.0 = static)
+  wheelGrounded: [boolean, boolean, boolean, boolean];
+  wheelOmega: [number, number, number, number]; // FL, FR, RL, RR angular velocity (rad/s)
+  wheelSurface: [RoadSurfaceType, RoadSurfaceType, RoadSurfaceType, RoadSurfaceType];
+  brakeHeat: [number, number, number, number]; // FL, FR, RL, RR rotor glow heat (0..1)
   chassisVib: number;       // 0..1 subtle high-speed/curb vibration
   longAccel: number;        // m/s^2 smoothed longitudinal acceleration
   latAccel: number;         // m/s^2 smoothed lateral acceleration
   absActive: boolean;
+  surfaceType: RoadSurfaceType;
   surfaceGrip: number;      // effective surface friction multiplier
   speedMs: number;
   speedKmh: number;
@@ -95,20 +103,42 @@ function progressiveSlipForce(slipAbsRad: number, peakRad: number): number {
   return Math.max(0.68, 1.0 - 0.24 * (1 - Math.exp(-(x - 1.0) * 1.25)));
 }
 
-/** Deterministic uneven mountain road micro-bump profile (zero allocations) */
-function sampleRoadSurfaceBump(x: number, z: number, progress: number, latRatio: number): number {
-  // Fine asphalt crown ripples
-  const wave = Math.sin(x * 0.42 + z * 0.37) * 0.008 + Math.cos(x * 0.88 - z * 0.64) * 0.005;
+const SURFACE_GRIP: Record<RoadSurfaceType, number> = {
+  asphalt: 1.0,
+  tunnel: 0.96,
+  curb: 0.82,
+  shoulder: 0.72,
+};
+
+function classifyRoadSurface(progress: number, absLatOffset: number, roadHalfWidth: number): RoadSurfaceType {
+  if (progress >= 0.74 && progress <= 0.88) return 'tunnel';
+  const distFromEdge = roadHalfWidth - absLatOffset;
+  if (distFromEdge < 0.75) return 'shoulder';
+  if (distFromEdge < 1.55) return 'curb';
+  return 'asphalt';
+}
+
+/** Deterministic uneven mountain road micro-bump profile + curb rumble teeth (zero allocations) */
+function sampleRoadSurfaceBump(x: number, z: number, progress: number, absLatOffset: number, roadHalfWidth: number): number {
+  // Multi-scale asphalt crown ripples & subtle touge undulations
+  const wave =
+    Math.sin(x * 0.34 + z * 0.29) * 0.015 +
+    Math.cos(x * 0.82 - z * 0.61) * 0.008 +
+    Math.sin(progress * Math.PI * 36) * 0.014;
   // Subtle rhythmic concrete expansion joints inside tunnel (s in 0.74..0.88)
   const inTunnel = progress >= 0.74 && progress <= 0.88;
   const joint = inTunnel
-    ? Math.pow(Math.max(0, Math.sin(progress * Math.PI * 190)), 14) * -0.022
+    ? Math.pow(Math.max(0, Math.sin(progress * Math.PI * 190)), 14) * -0.026
     : 0;
-  // Slightly rougher worn shoulder near guardrail edge
-  const shoulder = latRatio > 0.72
-    ? ((latRatio - 0.72) / 0.28) * Math.sin(x * 2.3 + z * 2.7) * 0.018
+  // Red-white rumble curb teeth near road edge
+  const distFromEdge = roadHalfWidth - absLatOffset;
+  const onCurb = !inTunnel && distFromEdge >= 0.75 && distFromEdge < 1.55;
+  const curb = onCurb ? Math.sin(progress * Math.PI * 760) * 0.024 + 0.016 : 0;
+  // Rougher worn gravel shoulder hugging the guardrail
+  const shoulder = distFromEdge < 0.75
+    ? ((0.75 - distFromEdge) / 0.75) * (Math.sin(x * 2.5 + z * 2.9) * 0.026 - 0.014)
     : 0;
-  return wave + joint + shoulder;
+  return wave + joint + curb + shoulder;
 }
 
 export function createInitialPhysicsState(track: TougeTrack): DriftPhysicsState {
@@ -124,12 +154,18 @@ export function createInitialPhysicsState(track: TougeTrack): DriftPhysicsState 
     bodyPitch: 0,
     bodyRoll: 0,
     chassisHeave: 0,
+    airHeight: 0,
     wheelComp: [0, 0, 0, 0],
     wheelLoad: [1, 1, 1, 1],
+    wheelGrounded: [true, true, true, true],
+    wheelOmega: [0, 0, 0, 0],
+    wheelSurface: ['asphalt', 'asphalt', 'asphalt', 'asphalt'],
+    brakeHeat: [0, 0, 0, 0],
     chassisVib: 0,
     longAccel: 0,
     latAccel: 0,
     absActive: false,
+    surfaceType: 'asphalt',
     surfaceGrip: 1.0,
     speedMs: 0,
     speedKmh: 0,
@@ -180,6 +216,10 @@ export class DriftPhysics {
   private chassisHeaveVel = 0;
   private chassisPitchVel = 0;
   private chassisRollVel = 0;
+  private airVel = 0;
+  private prevRoadY = 0;
+  private prevRoadSlope = 0;
+  private hasPrevRoad = false;
   private shiftCooldown = 0;
 
   public reset(state: DriftPhysicsState, track: TougeTrack) {
@@ -189,6 +229,11 @@ export class DriftPhysics {
     state.velocity.copy(fresh.velocity);
     state.wheelComp = [0, 0, 0, 0];
     state.wheelLoad = [1, 1, 1, 1];
+    state.wheelGrounded = [true, true, true, true];
+    state.wheelOmega = [0, 0, 0, 0];
+    state.wheelSurface = ['asphalt', 'asphalt', 'asphalt', 'asphalt'];
+    state.brakeHeat = [0, 0, 0, 0];
+    state.airHeight = 0;
     this.lastClipCooldown.clear();
     this.lastProgress = fresh.progress;
     this.chainTimeRemaining = 0;
@@ -201,6 +246,10 @@ export class DriftPhysics {
     this.chassisHeaveVel = 0;
     this.chassisPitchVel = 0;
     this.chassisRollVel = 0;
+    this.airVel = 0;
+    this.prevRoadY = 0;
+    this.prevRoadSlope = 0;
+    this.hasPrevRoad = false;
     this.shiftCooldown = 0;
   }
 
@@ -259,12 +308,12 @@ export class DriftPhysics {
     this.throttleSmoothed = THREE.MathUtils.damp(this.throttleSmoothed, rawThrottle, rawThrottle > 0 ? 11.5 : 16.0, dt);
     this.brakeSmoothed = THREE.MathUtils.damp(this.brakeSmoothed, rawBrake, rawBrake > 0 ? 13.5 : 18.0, dt);
 
-    // Surface friction (smooth asphalt vs dusty shoulder edge vs dynamic rain wetness)
+    // Surface friction (smooth asphalt vs tunnel vs rumble curb vs dusty shoulder vs dynamic rain wetness)
     const closestPre = track.queryClosest(state.position.x, state.position.z, state.trackIndex);
-    const halfRoadPre = track.roadWidth * 0.5 - 1.15;
-    const latRatio = Math.min(1, Math.abs(closestPre.lateralOffset) / Math.max(1, halfRoadPre));
-    const shoulderGrip = latRatio > 0.78 ? THREE.MathUtils.lerp(1.0, 0.84, (latRatio - 0.78) / 0.22) : 1.0;
-    const effectiveSurfaceGrip = wetGripMult * shoulderGrip;
+    const roadHalfVisual = track.roadWidth * 0.5;
+    const preSurface = classifyRoadSurface(closestPre.sample.s, Math.abs(closestPre.lateralOffset), roadHalfVisual);
+    state.surfaceType = preSurface;
+    const effectiveSurfaceGrip = wetGripMult * SURFACE_GRIP[preSurface];
     state.surfaceGrip = effectiveSurfaceGrip;
 
     // --- 2. ENGINE TORQUE CURVE, 6-SPEED TRANSMISSION & WEIGHT-BASED ACCELERATION ---
@@ -524,9 +573,42 @@ export class DriftPhysics {
     }
 
     const clampedLat = THREE.MathUtils.clamp(closest.lateralOffset, -halfRoad, halfRoad);
-    state.position.y = sp.position.y + Math.sin(sp.bank) * clampedLat;
+    const roadY = sp.position.y + Math.sin(sp.bank) * clampedLat;
+    state.position.y = roadY;
 
-    // --- 5. INDEPENDENT 4-CORNER SPRING-DAMPER SUSPENSION & WEIGHT TRANSFER ---
+    // Track road crest curvature to drive believable airborne crest unload & landing compression
+    const roadHalfVisualEnd = track.roadWidth * 0.5;
+    if (this.hasPrevRoad) {
+      const slope = (roadY - this.prevRoadY) / Math.max(dt, 1e-4);
+      const slopeAccel = (slope - this.prevRoadSlope) / Math.max(dt, 1e-4);
+      // Fast crest (negative slopeAccel) launches chassis lightly upward off high-speed bumps
+      if (state.airHeight <= 0.004 && slopeAccel < -11.5 && absSpeed > 26) {
+        this.airVel = Math.min(2.6, Math.max(this.airVel, (-slopeAccel - 11.0) * 0.085));
+      }
+      this.prevRoadSlope = slope;
+    }
+    this.prevRoadY = roadY;
+    this.hasPrevRoad = true;
+
+    // Airborne vertical kinematics (gravity 9.81 m/s^2)
+    if (state.airHeight > 0 || this.airVel > 0.02) {
+      this.airVel -= 9.81 * dt;
+      state.airHeight += this.airVel * dt;
+      if (state.airHeight <= 0) {
+        const impactVel = Math.max(0, -this.airVel);
+        state.airHeight = 0;
+        this.airVel = 0;
+        // Landing compresses all 4 corners and dips chassis heave naturally
+        if (impactVel > 0.35) {
+          this.chassisHeaveVel -= Math.min(1.4, impactVel * 0.42);
+          for (let i = 0; i < 4; i++) {
+            this.wheelCompVel[i] += Math.min(1.2, impactVel * 0.38);
+          }
+        }
+      }
+    }
+
+    // --- 5. INDEPENDENT 4-CORNER SPRING-DAMPER + ANTI-ROLL BAR SUSPENSION ---
     const halfWB = spec.wheelBase * 0.5;
     const halfTW = spec.trackWidth * 0.5;
     const wheelOffsets: readonly [number, number][] = [
@@ -537,45 +619,80 @@ export class DriftPhysics {
     ];
 
     // Weight transfer ratios derived from center of mass height, wheelbase, and track width
-    const dFzLong = (state.longAccel / 9.81) * (CG_HEIGHT / spec.wheelBase); // + = rear loads, front unloads
-    const dFzLat = (state.latAccel / 9.81) * (CG_HEIGHT / spec.trackWidth);   // + = left/right transfer
+    const dFzLong = (state.longAccel / 9.81) * (CG_HEIGHT / spec.wheelBase);
+    const dFzLat = (state.latAccel / 9.81) * (CG_HEIGHT / spec.trackWidth);
 
-    const springK = THREE.MathUtils.lerp(46, 118, tuning.suspensionStiff);
-    const damperC = THREE.MathUtils.lerp(8.2, 16.5, tuning.suspensionStiff);
-    const latFinalRatio = Math.min(1, Math.abs(clampedLat) / Math.max(1, halfRoad));
+    const springK = THREE.MathUtils.lerp(48, 122, tuning.suspensionStiff);
+    const damperC = THREE.MathUtils.lerp(8.0, 16.5, tuning.suspensionStiff);
+    const arbK = THREE.MathUtils.lerp(22, 54, tuning.suspensionStiff);
 
-    let avgBump = 0;
+    let onCurbCount = 0;
+    let onShoulderCount = 0;
+    let avgComp = 0;
+    const cornerForce: [number, number, number, number] = [0, 0, 0, 0];
+
+    // Compute anti-roll bar transfer force across Front (0,1) and Rear (2,3) axles
+    const arbFront = arbK * (state.wheelComp[0] - state.wheelComp[1]);
+    const arbRear = arbK * (state.wheelComp[2] - state.wheelComp[3]);
+
     for (let i = 0; i < 4; i++) {
       const [ox, oz] = wheelOffsets[i];
       const wx = state.position.x + nrx * ox - nfx * oz;
       const wz = state.position.z + nrz * ox - nfz * oz;
-      const bumpY = sampleRoadSurfaceBump(wx, wz, state.progress, latFinalRatio);
-      avgBump += bumpY;
+      const wheelLatAbs = Math.abs(clampedLat + ox);
+      const wSurf = classifyRoadSurface(state.progress, wheelLatAbs, roadHalfVisualEnd);
+      state.wheelSurface[i] = wSurf;
+      if (wSurf === 'curb') onCurbCount++;
+      else if (wSurf === 'shoulder') onShoulderCount++;
 
       const isRear = i >= 2;
       const isRight = i === 1 || i === 3;
       const loadTransfer = (isRear ? dFzLong : -dFzLong) + (isRight ? -dFzLat : dFzLat);
-      state.wheelLoad[i] = THREE.MathUtils.clamp(1.0 + loadTransfer, 0.45, 1.55);
 
-      // Spring target compression driven by vertical load transfer + uneven road surface bump
-      const targetComp = THREE.MathUtils.clamp(bumpY + (state.wheelLoad[i] - 1.0) * 0.036, -0.075, 0.085);
-      const disp = targetComp - state.wheelComp[i];
-      // Asymmetric damping: slightly stiffer in rebound for planted sports-coupe feel
-      const damp = this.wheelCompVel[i] < 0 ? damperC * 1.18 : damperC;
-      const acc = disp * springK - this.wheelCompVel[i] * damp;
-      this.wheelCompVel[i] += acc * dt;
-      state.wheelComp[i] = THREE.MathUtils.clamp(state.wheelComp[i] + this.wheelCompVel[i] * dt, -0.08, 0.09);
+      const bumpY = sampleRoadSurfaceBump(wx, wz, state.progress, wheelLatAbs, roadHalfVisualEnd);
+      const groundGap = state.airHeight - Math.max(0, bumpY);
+      const grounded = groundGap < 0.085;
+      state.wheelGrounded[i] = grounded;
+
+      if (!grounded) {
+        // Airborne full droop extension under gravity / spring rebound
+        state.wheelLoad[i] = 0;
+        const droopTarget = -0.095;
+        const disp = droopTarget - state.wheelComp[i];
+        this.wheelCompVel[i] += (disp * 36 - this.wheelCompVel[i] * 7.5) * dt;
+        state.wheelComp[i] = THREE.MathUtils.clamp(state.wheelComp[i] + this.wheelCompVel[i] * dt, -0.1, 0.09);
+        cornerForce[i] = -0.18;
+      } else {
+        const arbTorque = isRear ? (isRight ? arbRear : -arbRear) : (isRight ? arbFront : -arbFront);
+        const targetComp = THREE.MathUtils.clamp(
+          bumpY - state.airHeight * 0.45 + (loadTransfer) * 0.044,
+          -0.085,
+          0.095
+        );
+        const disp = targetComp - state.wheelComp[i];
+        // Asymmetric damping: stiffer in rebound than compression for planted touge handling
+        const damp = this.wheelCompVel[i] < 0 ? damperC * 1.24 : damperC;
+        const fSpring = disp * springK + arbTorque * 0.35;
+        const fDamp = -this.wheelCompVel[i] * damp;
+        this.wheelCompVel[i] += (fSpring + fDamp) * dt;
+        state.wheelComp[i] = THREE.MathUtils.clamp(state.wheelComp[i] + this.wheelCompVel[i] * dt, -0.09, 0.095);
+        state.wheelLoad[i] = THREE.MathUtils.clamp(1.0 + loadTransfer + state.wheelComp[i] * 2.2, 0.35, 1.65);
+        cornerForce[i] = state.wheelComp[i];
+      }
+      avgComp += cornerForce[i];
     }
-    avgBump *= 0.25;
+    avgComp *= 0.25;
 
-    // Second-order spring-damper chassis pitch, roll & heave coupled to suspension forces
-    const flex = THREE.MathUtils.lerp(1.38, 0.56, tuning.suspensionStiff);
-    const pitchTarget = THREE.MathUtils.clamp(state.longAccel * 0.0046, -0.068, 0.055) * flex;
-    const rollTarget = THREE.MathUtils.clamp(-state.latAccel * 0.0044, -0.095, 0.095) * flex;
-    const heaveTarget = THREE.MathUtils.clamp(avgBump * 0.55 - Math.abs(state.longAccel) * 0.0006, -0.045, 0.045);
+    // Couple chassis pitch, roll & heave directly from the 4 corner suspension forces + inertial transfer
+    const flex = THREE.MathUtils.lerp(1.36, 0.56, tuning.suspensionStiff);
+    const suspPitch = ((cornerForce[0] + cornerForce[1]) - (cornerForce[2] + cornerForce[3])) * 0.22;
+    const suspRoll = ((cornerForce[0] + cornerForce[2]) - (cornerForce[1] + cornerForce[3])) * 0.24;
+    const pitchTarget = THREE.MathUtils.clamp(state.longAccel * 0.0044 + suspPitch, -0.072, 0.058) * flex;
+    const rollTarget = THREE.MathUtils.clamp(-state.latAccel * 0.0042 + suspRoll, -0.098, 0.098) * flex;
+    const heaveTarget = THREE.MathUtils.clamp(avgComp * 0.58 - Math.abs(state.longAccel) * 0.0005, -0.05, 0.05);
 
-    const chassisK = THREE.MathUtils.lerp(42, 92, tuning.suspensionStiff);
-    const chassisC = THREE.MathUtils.lerp(8.6, 15.8, tuning.suspensionStiff);
+    const chassisK = THREE.MathUtils.lerp(42, 96, tuning.suspensionStiff);
+    const chassisC = THREE.MathUtils.lerp(8.8, 16.0, tuning.suspensionStiff);
     this.chassisPitchVel += ((pitchTarget - state.bodyPitch) * chassisK - this.chassisPitchVel * chassisC) * dt;
     this.chassisRollVel += ((rollTarget - state.bodyRoll) * chassisK - this.chassisRollVel * chassisC) * dt;
     this.chassisHeaveVel += ((heaveTarget - state.chassisHeave) * (chassisK * 1.1) - this.chassisHeaveVel * (chassisC * 1.05)) * dt;
@@ -584,9 +701,45 @@ export class DriftPhysics {
     state.bodyRoll = THREE.MathUtils.clamp(state.bodyRoll + this.chassisRollVel * dt, -0.13, 0.13);
     state.chassisHeave = THREE.MathUtils.clamp(state.chassisHeave + this.chassisHeaveVel * dt, -0.06, 0.06);
 
-    // Subtle high-speed chassis / tire micro-vibration (never harsh)
+    // Individual wheel rotational velocities (wheelOmega[4]) & brake rotor thermal heating
+    const baseOmega = nextVFwd / wheelR;
+    const absPulseVisual = state.absActive ? (0.45 + 0.55 * Math.sin(performance.now() * 0.048)) : 1.0;
+    const wheelSpinFactor = (this.throttleSmoothed > 0.25 || wantsNitro)
+      ? (1.0 + (state.isDrifting ? 0.52 * state.slipRatio : 0.14 * (1 - Math.min(1, absSpeed / 22))) + (wantsNitro ? 0.32 : 0))
+      : 1.0;
+    const brakingActive = this.brakeSmoothed > 0.15 && nextVFwd > 1.5;
+
+    for (let i = 0; i < 4; i++) {
+      const isRear = i >= 2;
+      let targetOmega = baseOmega;
+      if (input.handbrake && isRear && nextVFwd > 1.0) {
+        // Locked rear axle under handbrake pull
+        targetOmega = 0;
+      } else if (brakingActive) {
+        const lockFactor = state.absActive ? 0.22 + 0.62 * absPulseVisual : 0.88 - (isRear ? 0.06 : 0.12) * this.brakeSmoothed;
+        targetOmega = baseOmega * lockFactor;
+      } else if (isRear && state.wheelGrounded[i]) {
+        targetOmega = baseOmega * wheelSpinFactor;
+      } else if (!state.wheelGrounded[i] && isRear && this.throttleSmoothed > 0.2) {
+        // Unloaded rear wheel free-spins faster in the air
+        targetOmega = baseOmega * 1.45;
+      }
+      state.wheelOmega[i] = THREE.MathUtils.damp(state.wheelOmega[i], targetOmega, isRear && input.handbrake ? 22 : 14, dt);
+
+      // Rotor heat climbs under hard braking (biased toward front axle) and cools smoothly with airflow
+      const heatRate = brakingActive
+        ? (isRear ? (1 - tuning.brakeBias) : tuning.brakeBias) * (absSpeed / 36) * this.brakeSmoothed * 0.95
+        : (input.handbrake && isRear && absSpeed > 8 ? 0.42 : 0);
+      const coolRate = 0.085 + (absSpeed / 55) * 0.24;
+      state.brakeHeat[i] = THREE.MathUtils.clamp(state.brakeHeat[i] + (heatRate - coolRate * state.brakeHeat[i]) * dt, 0, 1);
+    }
+
+    // Tactile high-speed / curb rumble / shoulder gravel / ABS chassis vibration
     state.chassisVib = THREE.MathUtils.clamp(
-      Math.max(0, (absSpeed - 28) / 38) * 0.55 + (latFinalRatio > 0.78 ? 0.35 : 0) + (state.absActive ? 0.25 : 0),
+      Math.max(0, (absSpeed - 28) / 38) * 0.45 +
+        (onCurbCount > 0 ? Math.min(0.65, onCurbCount * 0.28 + absSpeed * 0.01) : 0) +
+        (onShoulderCount > 0 ? Math.min(0.45, onShoulderCount * 0.22) : 0) +
+        (state.absActive ? 0.28 : 0),
       0,
       1
     );

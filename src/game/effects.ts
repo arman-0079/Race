@@ -282,6 +282,38 @@ export class EffectsManager {
     this.smokeDirty = true;
   }
 
+  public spawnDust(pos: THREE.Vector3, carVel: THREE.Vector3, intensity: number) {
+    if (this.particleScale < 0.6 && Math.random() > this.particleScale * 1.25) return;
+    const idx = this.smokeCursor;
+    this.smokeCursor = (this.smokeCursor + 1) % this.smokeMax;
+    const p = this.smokePool[idx];
+    p.active = true;
+    p.age = 0;
+    p.life = 0.56 + Math.random() * 0.42;
+    p.startScale = 0.72 + intensity * 0.65;
+    p.grow = 2.4 + intensity * 1.8;
+    p.px = pos.x + (Math.random() - 0.5) * 0.36;
+    p.py = pos.y + 0.14;
+    p.pz = pos.z + (Math.random() - 0.5) * 0.36;
+    p.vx = carVel.x * 0.22 + (Math.random() - 0.5) * 2.4;
+    p.vy = 0.8 + Math.random() * 1.1;
+    p.vz = carVel.z * 0.22 + (Math.random() - 0.5) * 2.4;
+    // Warm Japanese volcanic gravel/soil tan dust plume
+    p.r = 0.62; p.g = 0.54; p.b = 0.42;
+    p.baseAlpha = Math.min(0.46, 0.18 + intensity * 0.28);
+
+    const i3 = idx * 3;
+    this.smokeColorArr[i3] = p.r;
+    this.smokeColorArr[i3 + 1] = p.g;
+    this.smokeColorArr[i3 + 2] = p.b;
+    this.smokePosArr[i3] = p.px;
+    this.smokePosArr[i3 + 1] = p.py;
+    this.smokePosArr[i3 + 2] = p.pz;
+    this.smokeSizeArr[idx] = p.startScale;
+    this.smokeAlphaArr[idx] = p.baseAlpha;
+    this.smokeDirty = true;
+  }
+
   public spawnSparks(pos: THREE.Vector3, baseVel: THREE.Vector3, count = 6, colorHex = 0xffcc44) {
     const scaledCount = Math.max(1, Math.round(count * this.particleScale));
     const r = ((colorHex >> 16) & 255) / 255;
