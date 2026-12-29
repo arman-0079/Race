@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import type { TimeOfDay } from './types';
+import type { PhotoFilter, TimeOfDay } from './types';
 
 export interface ColorGradePreset {
   lift: [number, number, number];  // shadow tint offset
@@ -144,6 +144,64 @@ const ColorGradingShader = {
   `,
 };
 
+export const PHOTO_FILTER_PRESETS: Record<Exclude<PhotoFilter, 'none'>, ColorGradePreset> = {
+  tokyo_night: {
+    lift: [-0.02, 0.008, 0.036],
+    gamma: [0.96, 1.02, 1.08],
+    gain: [1.08, 0.98, 1.14],
+    contrast: 1.2,
+    saturation: 1.26,
+    vibrance: 0.3,
+    vignette: 0.46,
+    grain: 0.022,
+    chromatic: 0.0024,
+  },
+  film_90s: {
+    lift: [0.018, 0.016, 0.004],
+    gamma: [1.05, 1.01, 0.91],
+    gain: [1.07, 1.0, 0.86],
+    contrast: 1.06,
+    saturation: 0.88,
+    vibrance: 0.1,
+    vignette: 0.38,
+    grain: 0.052,
+    chromatic: 0.0022,
+  },
+  golden: {
+    lift: [0.004, -0.002, -0.012],
+    gamma: [1.08, 1.01, 0.89],
+    gain: [1.14, 1.04, 0.85],
+    contrast: 1.1,
+    saturation: 1.2,
+    vibrance: 0.25,
+    vignette: 0.28,
+    grain: 0.016,
+    chromatic: 0.0011,
+  },
+  noir: {
+    lift: [-0.01, -0.01, -0.01],
+    gamma: [0.98, 0.98, 0.98],
+    gain: [1.12, 1.12, 1.12],
+    contrast: 1.32,
+    saturation: 0.0,
+    vibrance: 0.0,
+    vignette: 0.52,
+    grain: 0.044,
+    chromatic: 0.0004,
+  },
+  cyber: {
+    lift: [-0.018, 0.02, 0.038],
+    gamma: [1.05, 0.94, 1.09],
+    gain: [1.16, 0.92, 1.18],
+    contrast: 1.18,
+    saturation: 1.32,
+    vibrance: 0.32,
+    vignette: 0.44,
+    grain: 0.026,
+    chromatic: 0.0032,
+  },
+};
+
 export function createColorGradingPass(initialTimeOfDay: TimeOfDay): ShaderPass {
   const pass = new ShaderPass(ColorGradingShader);
   applyColorGradePreset(pass, initialTimeOfDay);
@@ -152,6 +210,24 @@ export function createColorGradingPass(initialTimeOfDay: TimeOfDay): ShaderPass 
 
 export function applyColorGradePreset(pass: ShaderPass, tod: TimeOfDay) {
   const p = COLOR_GRADE_PRESETS[tod];
+  const u = pass.uniforms;
+  u.uLift.value.set(p.lift[0], p.lift[1], p.lift[2]);
+  u.uGamma.value.set(p.gamma[0], p.gamma[1], p.gamma[2]);
+  u.uGain.value.set(p.gain[0], p.gain[1], p.gain[2]);
+  u.uContrast.value = p.contrast;
+  u.uSaturation.value = p.saturation;
+  u.uVibrance.value = p.vibrance;
+  u.uVignette.value = p.vignette;
+  u.uGrain.value = p.grain;
+  u.uChromatic.value = p.chromatic;
+}
+
+export function applyPhotoFilter(pass: ShaderPass, tod: TimeOfDay, filter: PhotoFilter) {
+  if (filter === 'none') {
+    applyColorGradePreset(pass, tod);
+    return;
+  }
+  const p = PHOTO_FILTER_PRESETS[filter];
   const u = pass.uniforms;
   u.uLift.value.set(p.lift[0], p.lift[1], p.lift[2]);
   u.uGamma.value.set(p.gamma[0], p.gamma[1], p.gamma[2]);

@@ -23,31 +23,69 @@ export function PauseFinishModal({ hud, onResume, onRestart, onTitle }: PauseFin
       >
         <div>
           <div className="text-xs text-white/55 tracking-wide mb-1">
-            {isFinished ? 'Drift Attack · Time Up' : 'Paused'}
+            {isFinished
+              ? hud.mode === 'battle'
+                ? '1v1 Touge Battle · Time Up'
+                : 'Drift Attack · Time Up'
+              : 'Paused'}
           </div>
           <h2 className="font-display font-bold text-3xl text-white tracking-wide">
-            {isFinished ? medal.label : 'Touge Paused'}
+            {isFinished
+              ? hud.mode === 'battle'
+                ? hud.battleResult === 'win'
+                  ? 'Victory'
+                  : hud.battleResult === 'lose'
+                    ? 'Defeat'
+                    : 'Draw'
+                : medal.label
+              : 'Touge Paused'}
           </h2>
           {isFinished && (
-            <div className="text-sm mt-1" style={{ color: medal.color }}>
+            <div
+              className="text-sm mt-1"
+              style={{
+                color:
+                  hud.mode === 'battle'
+                    ? hud.battleResult === 'win'
+                      ? '#34d399'
+                      : hud.battleResult === 'lose'
+                        ? '#f87171'
+                        : '#fbbf24'
+                    : medal.color,
+              }}
+            >
               Final Score: <span className="font-mono-num font-bold">{hud.totalScore.toLocaleString()}</span> pts
+              {hud.mode === 'battle' && (
+                <span className="text-white/65 ml-2">
+                  vs Rival <span className="font-mono-num font-bold text-red-400">{hud.rivalScore.toLocaleString()}</span>
+                </span>
+              )}
             </div>
           )}
         </div>
 
         <div className="grid grid-cols-3 gap-2.5">
           <div className="px-3 py-2.5 rounded-lg border border-white/10 bg-white/4">
-            <div className="text-[11px] text-white/50">Score</div>
+            <div className="text-[11px] text-white/50">{hud.mode === 'battle' ? 'You' : 'Score'}</div>
             <div className="font-mono-num font-bold text-lg text-white">
               {hud.totalScore.toLocaleString()}
             </div>
           </div>
-          <div className="px-3 py-2.5 rounded-lg border border-white/10 bg-white/4">
-            <div className="text-[11px] text-white/50">Best Combo</div>
-            <div className="font-mono-num font-bold text-lg text-amber-400">
-              {hud.longestDriftScore.toLocaleString()}
+          {hud.mode === 'battle' ? (
+            <div className="px-3 py-2.5 rounded-lg border border-red-500/25 bg-red-500/10">
+              <div className="text-[11px] text-red-300/80">Rival AI</div>
+              <div className="font-mono-num font-bold text-lg text-red-300">
+                {hud.rivalScore.toLocaleString()}
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="px-3 py-2.5 rounded-lg border border-white/10 bg-white/4">
+              <div className="text-[11px] text-white/50">Best Combo</div>
+              <div className="font-mono-num font-bold text-lg text-amber-400">
+                {hud.longestDriftScore.toLocaleString()}
+              </div>
+            </div>
+          )}
           <div className="px-3 py-2.5 rounded-lg border border-white/10 bg-white/4">
             <div className="text-[11px] text-white/50">Max Angle</div>
             <div className="font-mono-num font-bold text-lg text-white">

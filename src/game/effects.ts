@@ -164,7 +164,33 @@ export class EffectsManager {
       carVel.z * 0.16 + (Math.random() - 0.5) * 2.2
     );
     const mat = p.sprite.material as THREE.SpriteMaterial;
+    mat.color.setHex(0xe6ebf2);
     mat.opacity = Math.min(0.68, 0.25 + intensity * 0.42);
+    p.sprite.scale.setScalar(p.startScale);
+  }
+
+  public spawnRainSpray(pos: THREE.Vector3, carVel: THREE.Vector3, intensity: number) {
+    const p = this.smokePool.find((s) => !s.active);
+    if (!p) return;
+    p.active = true;
+    p.age = 0;
+    p.life = 0.38 + Math.random() * 0.3;
+    p.startScale = 0.42 + intensity * 0.46;
+    p.grow = 1.9 + intensity * 1.8;
+    p.sprite.visible = true;
+    p.sprite.position.set(
+      pos.x + (Math.random() - 0.5) * 0.3,
+      pos.y + 0.2,
+      pos.z + (Math.random() - 0.5) * 0.3
+    );
+    p.vel.set(
+      carVel.x * 0.28 + (Math.random() - 0.5) * 1.8,
+      2.1 + Math.random() * 2.2,
+      carVel.z * 0.28 + (Math.random() - 0.5) * 1.8
+    );
+    const mat = p.sprite.material as THREE.SpriteMaterial;
+    mat.color.setHex(0xbad4f0);
+    mat.opacity = Math.min(0.46, 0.18 + intensity * 0.28);
     p.sprite.scale.setScalar(p.startScale);
   }
 

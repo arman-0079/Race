@@ -9,12 +9,14 @@ import {
   UNDERGLOW_SWATCHES,
   type CarId,
   type ExhaustStyle,
+  type GraphicsQuality,
   type HoodStyle,
   type LiveryStyle,
   type PaintFinish,
   type SplitterStyle,
   type TimeOfDay,
   type TuningConfig,
+  type WeatherMode,
   type WheelStyle,
   type WindowTint,
   type WingStyle,
@@ -28,9 +30,13 @@ interface TuningDockProps {
   tuning: TuningConfig;
   carId: CarId;
   timeOfDay: TimeOfDay;
+  weather: WeatherMode;
+  graphicsQuality: GraphicsQuality;
   onChangeTuning: (next: TuningConfig) => void;
   onChangeCar: (car: CarId) => void;
   onChangeTime: (tod: TimeOfDay) => void;
+  onChangeWeather: (w: WeatherMode) => void;
+  onChangeQuality: (q: GraphicsQuality) => void;
 }
 
 function SliderRow({
@@ -75,9 +81,13 @@ export function TuningDock({
   tuning,
   carId,
   timeOfDay,
+  weather,
+  graphicsQuality,
   onChangeTuning,
   onChangeCar,
   onChangeTime,
+  onChangeWeather,
+  onChangeQuality,
 }: TuningDockProps) {
   const [tab, setTab] = useState<DockTab>('physics');
 
@@ -583,6 +593,46 @@ export function TuningDock({
                       }`}
                     >
                       {t === 'dusk' ? 'Twilight' : t === 'midnight' ? 'Night' : 'Dawn'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Weather */}
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[11px] text-white/60">Weather</span>
+                <div className="flex flex-wrap gap-1">
+                  {(['clear', 'misty', 'rain', 'storm'] as WeatherMode[]).map((w) => (
+                    <button
+                      key={w}
+                      onClick={() => onChangeWeather(w)}
+                      className={`px-2 py-1 text-[11px] rounded-md border capitalize cursor-pointer ${
+                        weather === w
+                          ? 'border-sky-400 bg-sky-500/20 text-sky-300'
+                          : 'border-white/14 text-white/70 hover:text-white'
+                      }`}
+                    >
+                      {w}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Graphics Quality */}
+              <div className="flex flex-col gap-1.5">
+                <span className="text-[11px] text-white/60">Graphics Quality</span>
+                <div className="flex flex-wrap gap-1">
+                  {(['low', 'medium', 'high'] as GraphicsQuality[]).map((q) => (
+                    <button
+                      key={q}
+                      onClick={() => onChangeQuality(q)}
+                      className={`px-2.5 py-1 text-[11px] rounded-md border capitalize cursor-pointer ${
+                        graphicsQuality === q
+                          ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
+                          : 'border-white/14 text-white/70 hover:text-white'
+                      }`}
+                    >
+                      {q === 'medium' ? 'Med' : q}
                     </button>
                   ))}
                 </div>

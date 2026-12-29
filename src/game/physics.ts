@@ -117,7 +117,8 @@ export class DriftPhysics {
     tuning: TuningConfig,
     spec: CarSpec,
     track: TougeTrack,
-    dt: number
+    dt: number,
+    wetGripMult = 1.0
   ) {
     state.justBankedScore = 0;
     state.wallHitStrength = 0;
@@ -206,7 +207,7 @@ export class DriftPhysics {
 
     // Lateral grip tuned by Tire Compound, Camber, and Diff Lock
     const camberSlipBonus = (tuning.camber / 12) * 0.14;
-    const baseGrip = THREE.MathUtils.lerp(2.1, 6.2, tuning.tireGrip) * (1 - camberSlipBonus * 0.35);
+    const baseGrip = THREE.MathUtils.lerp(2.1, 6.2, tuning.tireGrip) * (1 - camberSlipBonus * 0.35) * wetGripMult;
     const diffLoose = tuning.diffLock * 0.36;
     const throttleKick = (input.throttle || wantsNitro) && Math.abs(this.steerInputSmoothed) > 0.12 && vFwd > 9 ? 1 : 0;
 

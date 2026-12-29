@@ -2,18 +2,23 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameEngine } from './game/GameEngine';
 import {
   CAR_SPECS,
+  DEFAULT_PHOTO_SETTINGS,
   DEFAULT_TUNING,
   type CarId,
   type GameMode,
+  type GraphicsQuality,
   type HudSnapshot,
   type InputState,
+  type PhotoSettings,
   type TimeOfDay,
   type TuningConfig,
+  type WeatherMode,
 } from './game/types';
 import { TitleOverlay } from './components/TitleOverlay';
 import { HudOverlay } from './components/HudOverlay';
 import { TuningDock } from './components/TuningDock';
 import { PauseFinishModal } from './components/PauseFinishModal';
+import { PhotoModeOverlay } from './components/PhotoModeOverlay';
 
 function loadSavedTuning(): TuningConfig {
   try {
@@ -31,13 +36,35 @@ export default function App() {
   const engineRef = useRef<GameEngine | null>(null);
   const draggingRef = useRef(false);
   const lastXRef = useRef(0);
+  const lastYRef = useRef(0);
 
   const [carId, setCarId] = useState<CarId>('rx7');
   const [mode, setMode] = useState<GameMode>('free');
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('dusk');
+  const [weather, setWeather] = useState<WeatherMode>(() => {
+    try {
+      const w = localStorage.getItem('touge_weather');
+      if (w === 'clear' || w === 'misty' || w === 'rain' || w === 'storm') return w;
+    } catch {
+      // ignore
+    }
+    return 'clear';
+  });
+  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(() => {
+    try {
+      const q = localStorage.getItem('touge_quality');
+      if (q === 'low' || q === 'medium' || q === 'high') return q;
+    } catch {
+      // ignore
+    }
+    return typeof window !== 'undefined' && (window.innerWidth < 768 || window.matchMedia('(pointer: coarse)').matches)
+      ? 'medium'
+      : 'high';
+  });
   const [tuning, setTuning] = useState<TuningConfig>(loadSavedTuning);
   const [garageOpen, setGarageOpen] = useState(false);
   const [contextLost, setContextLost] = useState(false);
+  const [photoSettings, setPhotoSettings] = useState<PhotoSettings>({ ...DEFAULT_PHOTO_SETTINGS });
 
   const [hud, setHud] = useState<HudSnapshot>({
     speedKmh: 0,
@@ -69,15 +96,29 @@ export default function App() {
     clipBonusFlash: null,
     progress: 0,
     wallHitFlash: 0,
+    weather: 'clear',
+    graphicsQuality: 'high',
+    musicMuted: false,
+    photoMode: false,
+    inTunnel: false,
+    rivalActive: false,
+    rivalScore: 0,
+    rivalGapMeters: 0,
+    rivalX: 0,
+    rivalZ: 0,
+    tandemActive: false,
+    battleResult: null,
   });
 
   const [bestFree, setBestFree] = useState(0);
   const [bestAttack, setBestAttack] = useState(0);
+  const [bestBattle, setBestBattle] = useState(0);
 
   useEffect(() => {
     try {
       setBestFree(Number(localStorage.getItem('touge_best_free') || '0') || 0);
       setBestAttack(Number(localStorage.getItem('touge_best_attack') || '0') || 0);
+      setBestBattle(Number(localStorage.getItem('touge_best_battle') || '0') || 0);
     } catch {
       // ignore
     }
@@ -109,7 +150,7 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
-      if (e.code === 'KeyH' && !e.repeat) {
+      if (e.code === 'KeyH' && !e.repeat && !hud.photoMode) {
         setGarageOpen((prev) => {
           const next = !prev;
           engineRef.current?.setGaragePreview(next);
@@ -119,12 +160,11 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [hud.photoMode]);
 
   const handleSelectCar = useCallback((nextCar: CarId) => {
     setCarId(nextCar);
     engineRef.current?.setCar(nextCar);
-    // Apply signature default paint/wing/rim of the chosen icon while preserving custom performance tweaks
     const spec = CAR_SPECS[nextCar];
     setTuning((prev) => {
       const updated: TuningConfig = {
@@ -159,6 +199,16 @@ export default function App() {
     engineRef.current?.setTimeOfDay(tod);
   }, []);
 
+  const handleChangeWeather = useCallback((w: WeatherMode) => {
+    setWeather(w);
+    engineRef.current?.setWeather(w);
+  }, []);
+
+  const handleChangeQuality = useCallback((q: GraphicsQuality) => {
+    setGraphicsQuality(q);
+    engineRef.current?.setGraphicsQuality(q);
+  }, []);
+
   const handleToggleGarage = useCallback(() => {
     setGarageOpen((prev) => {
       const next = !prev;
@@ -177,24 +227,77 @@ export default function App() {
     engineRef.current?.setTouchInput(partial);
   }, []);
 
+  const handleEnterPhoto = useCallback(() => {
+    setGarageOpen(false);
+    engineRef.current?.setGaragePreview(false);
+    const defaultExp = timeOfDay === 'dusk' ? 1.12 : timeOfDay === 'midnight' ? 1.08 : 1.06;
+    const defaultBloom = timeOfDay === 'midnight' ? 0.62 : timeOfDay === 'dusk' ? 0.44 : 0.28;
+    setPhotoSettings({ ...DEFAULT_PHOTO_SETTINGS, exposure: defaultExp, bloom: defaultBloom });
+    engineRef.current?.enterPhotoMode();
+  }, [timeOfDay]);
+
+  const handleExitPhoto = useCallback(() => {
+    engineRef.current?.exitPhotoMode();
+  }, []);
+
+  const handleChangePhotoSettings = useCallback((partial: Partial<PhotoSettings>) => {
+    setPhotoSettings((prev) => {
+      const next = { ...prev, ...partial };
+      engineRef.current?.updatePhotoSettings(partial);
+      return next;
+    });
+  }, []);
+
+  const handleCapturePhoto = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    try {
+      const dataUrl = engine.capturePhotoDataUrl();
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = `touge-${carId}-${Date.now()}.png`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } catch {
+      // Ignore canvas readback errors gracefully
+    }
+  }, [carId]);
+
   const handlePointerDown = (e: React.PointerEvent) => {
-    if (!garageOpen && hud.phase !== 'title') return;
+    if (!garageOpen && hud.phase !== 'title' && !hud.photoMode) return;
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLButtonElement) return;
     draggingRef.current = true;
     lastXRef.current = e.clientX;
+    lastYRef.current = e.clientY;
   };
   const handlePointerMove = (e: React.PointerEvent) => {
     if (!draggingRef.current) return;
     const dx = e.clientX - lastXRef.current;
+    const dy = e.clientY - lastYRef.current;
     lastXRef.current = e.clientX;
-    engineRef.current?.rotateOrbit(dx);
+    lastYRef.current = e.clientY;
+    if (hud.photoMode) {
+      engineRef.current?.adjustPhotoCamera(dx, dy, 0);
+    } else {
+      engineRef.current?.rotateOrbit(dx);
+    }
   };
   const handlePointerUp = () => {
     draggingRef.current = false;
+  };
+  const handleWheel = (e: React.WheelEvent) => {
+    if (!hud.photoMode) return;
+    engineRef.current?.adjustPhotoCamera(0, 0, e.deltaY);
   };
 
   const mapCoord: [number, number] = engineRef.current
     ? engineRef.current.getMinimapCoord(hud.carX, hud.carZ)
     : [0, 0];
+  const rivalMapCoord: [number, number] | null =
+    engineRef.current && hud.rivalActive
+      ? engineRef.current.getMinimapCoord(hud.rivalX, hud.rivalZ)
+      : null;
 
   return (
     <div
@@ -203,6 +306,7 @@ export default function App() {
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerLeave={handlePointerUp}
+      onWheel={handleWheel}
     >
       {/* Isolated WebGL canvas mount */}
       <div ref={mountRef} className="absolute inset-0 w-full h-full" />
@@ -231,11 +335,16 @@ export default function App() {
           selectedCar={carId}
           selectedMode={mode}
           timeOfDay={timeOfDay}
+          weather={weather}
+          graphicsQuality={graphicsQuality}
           bestScoreFree={bestFree}
           bestScoreAttack={bestAttack}
+          bestScoreBattle={bestBattle}
           onSelectCar={handleSelectCar}
           onSelectMode={setMode}
           onSelectTime={handleChangeTime}
+          onSelectWeather={handleChangeWeather}
+          onSelectQuality={handleChangeQuality}
           onStart={handleStart}
           onOpenGarage={() => {
             setGarageOpen(true);
@@ -245,11 +354,13 @@ export default function App() {
       )}
 
       {/* Active HUD */}
-      {hud.phase === 'playing' && (
+      {hud.phase === 'playing' && !hud.photoMode && (
         <HudOverlay
           hud={hud}
           garageOpen={garageOpen}
           onToggleMute={() => engineRef.current?.toggleMute()}
+          onToggleMusic={() => engineRef.current?.toggleMusicMute()}
+          onEnterPhoto={handleEnterPhoto}
           onCycleCamera={() => engineRef.current?.cycleCamera()}
           onToggleGarage={handleToggleGarage}
           onResetCar={() => engineRef.current?.resetCarOnTrack()}
@@ -260,20 +371,40 @@ export default function App() {
           }}
           onTouchInput={handleTouchInput}
           mapCoord={mapCoord}
+          rivalMapCoord={rivalMapCoord}
+        />
+      )}
+
+      {/* Photo Mode Studio Overlay */}
+      {hud.photoMode && (
+        <PhotoModeOverlay
+          settings={photoSettings}
+          timeOfDay={timeOfDay}
+          weather={weather}
+          onChangeSettings={handleChangePhotoSettings}
+          onChangeTime={handleChangeTime}
+          onChangeWeather={handleChangeWeather}
+          onResetCamera={() => engineRef.current?.resetPhotoCamera()}
+          onCapture={handleCapturePhoto}
+          onExit={handleExitPhoto}
         />
       )}
 
       {/* Collapsible Live Tuning & Customization Garage Dock */}
-      {(hud.phase === 'playing' || garageOpen) && (
+      {((hud.phase === 'playing' && !hud.photoMode) || garageOpen) && (
         <TuningDock
           open={garageOpen}
           onToggle={handleToggleGarage}
           tuning={tuning}
           carId={carId}
           timeOfDay={timeOfDay}
+          weather={weather}
+          graphicsQuality={graphicsQuality}
           onChangeTuning={handleChangeTuning}
           onChangeCar={handleSelectCar}
           onChangeTime={handleChangeTime}
+          onChangeWeather={handleChangeWeather}
+          onChangeQuality={handleChangeQuality}
         />
       )}
 

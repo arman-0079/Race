@@ -12,19 +12,25 @@ import { DriftPhysics, createInitialPhysicsState, type DriftPhysicsState } from 
 import { EngineAudio } from './audio';
 import { PlanarReflector } from './planarReflection';
 import { createAtmosphericGodRays, type AtmosphericGodRays } from './volumetrics';
-import { applyColorGradePreset, createColorGradingPass } from './colorGrading';
+import { applyColorGradePreset, applyPhotoFilter, createColorGradingPass } from './colorGrading';
+import { RivalAI, type RivalTelemetry } from './rivalAI';
+import { WeatherSystem, getWeatherParams } from './weather';
 import type { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import {
   CAR_SPECS,
+  DEFAULT_PHOTO_SETTINGS,
   DEFAULT_TUNING,
   type CameraMode,
   type CarId,
   type GameMode,
   type GamePhase,
+  type GraphicsQuality,
   type HudSnapshot,
   type InputState,
+  type PhotoSettings,
   type TimeOfDay,
   type TuningConfig,
+  type WeatherMode,
 } from './types';
 
 interface AtmospherePreset {
@@ -143,6 +149,9 @@ export class GameEngine {
   private bloomPass: UnrealBloomPass | null = null;
   private colorGradePass: ShaderPass | null = null;
   private godRays: AtmosphericGodRays;
+  private weatherSystem: WeatherSystem;
+  private rivalAI: RivalAI;
+  private rivalTel: RivalTelemetry;
   private baseBloomStrength = 0.44;
   private currentBloomStrength = 0.44;
   private currentNitroSurge = 0;
@@ -150,12 +159,28 @@ export class GameEngine {
   private maxAnisotropy: number;
 
   private carId: CarId = 'rx7';
+  private rivalCarId: CarId = 'r34';
   private tuning: TuningConfig = { ...DEFAULT_TUNING };
   private timeOfDay: TimeOfDay = 'dusk';
+  private weather: WeatherMode = 'clear';
+  private graphicsQuality: GraphicsQuality = 'high';
   private phase: GamePhase = 'title';
   private mode: GameMode = 'free';
   private cameraMode: CameraMode = 'drift';
   private isGaragePreview = false;
+
+  // Photo mode free camera state
+  private photoMode = false;
+  private photoSettings: PhotoSettings = { ...DEFAULT_PHOTO_SETTINGS };
+  private photoYaw = 0.65;
+  private photoPitch = 0.22;
+  private photoDist = 6.8;
+  private photoSmokeAccum = 0;
+  private rivalSmokeAccum = 0;
+  private tandemScoreAccum = 0;
+  private battleResult: 'win' | 'lose' | 'draw' | null = null;
+  private tunnelFactor = 0;
+  private inTunnel = false;
 
   private input: InputState = {
     throttle: false,
@@ -193,7 +218,7 @@ export class GameEngine {
   private elapsedTime = 0;
   private hudEmitAccum = 0;
   private timeRemaining = 120;
-  private bestScores: Record<GameMode, number> = { free: 0, attack: 0 };
+  private bestScores: Record<GameMode, number> = { free: 0, attack: 0, battle: 0 };
 
   // Camera damping helpers (zero GC inside loop)
   private camPos = new THREE.Vector3(0, 14, 134);
@@ -226,12 +251,24 @@ export class GameEngine {
     this.onContextLost = onContextLost;
     this.carId = initialCar;
 
-    // Load saved best scores
+    // Load saved best scores & preferences
     try {
       const savedFree = Number(localStorage.getItem('touge_best_free') || '0');
       const savedAtk = Number(localStorage.getItem('touge_best_attack') || '0');
+      const savedBat = Number(localStorage.getItem('touge_best_battle') || '0');
       if (Number.isFinite(savedFree)) this.bestScores.free = savedFree;
       if (Number.isFinite(savedAtk)) this.bestScores.attack = savedAtk;
+      if (Number.isFinite(savedBat)) this.bestScores.battle = savedBat;
+      const savedWeather = localStorage.getItem('touge_weather');
+      if (savedWeather === 'clear' || savedWeather === 'misty' || savedWeather === 'rain' || savedWeather === 'storm') {
+        this.weather = savedWeather;
+      }
+      const savedQual = localStorage.getItem('touge_quality');
+      if (savedQual === 'low' || savedQual === 'medium' || savedQual === 'high') {
+        this.graphicsQuality = savedQual;
+      } else if (typeof window !== 'undefined' && (window.innerWidth < 768 || window.matchMedia('(pointer: coarse)').matches)) {
+        this.graphicsQuality = 'medium';
+      }
     } catch {
       // ignore storage errors
     }
@@ -311,11 +348,46 @@ export class GameEngine {
     this.track = createJapanTougeTrack(this.textures, this.isSoftwareGl);
     this.scene.add(this.track.group);
 
+    // Cache minimap world-to-normalized bounds from track samples
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let i = 0; i < this.track.samples.length; i++) {
+      const p = this.track.samples[i].position;
+      if (p.x < minX) minX = p.x;
+      if (p.x > maxX) maxX = p.x;
+      if (p.z < minZ) minZ = p.z;
+      if (p.z > maxZ) maxZ = p.z;
+    }
+    this.mapCx = (minX + maxX) * 0.5;
+    this.mapCz = (minZ + maxZ) * 0.5;
+    this.mapSpan = Math.max(1, (maxX - minX) * 0.5, (maxZ - minZ) * 0.5);
+
     this.effects = new EffectsManager(this.textures);
     this.scene.add(this.effects.group);
 
+    this.weatherSystem = new WeatherSystem();
+    this.weatherSystem.setWeather(this.weather);
+    this.weatherSystem.setQuality(this.graphicsQuality);
+    this.scene.add(this.weatherSystem.group);
+
     this.carRig = createCarModel(this.carId, this.textures, this.tuning, this.maxAnisotropy, this.isSoftwareGl);
     this.scene.add(this.carRig.root);
+
+    this.rivalCarId = this.carId === 'r34' ? 'rx7' : 'r34';
+    this.rivalAI = new RivalAI(this.rivalCarId, this.textures, this.track, this.maxAnisotropy, this.isSoftwareGl);
+    this.scene.add(this.rivalAI.rig.root);
+    this.rivalTel = {
+      active: false,
+      score: 0,
+      gapMeters: 0,
+      distanceToPlayer: 999,
+      tandemActive: false,
+      position: new THREE.Vector3(),
+      velocity: new THREE.Vector3(),
+      rearL: new THREE.Vector3(),
+      rearR: new THREE.Vector3(),
+      slipRatio: 0,
+      isDrifting: false,
+    };
 
     // Real-time planar reflections: tranquil mountain lake + car-tracking wet asphalt puddles
     this.lakeReflector = new PlanarReflector({
@@ -348,7 +420,15 @@ export class GameEngine {
 
     this.audio = new EngineAudio();
     this.audio.setProfile(CAR_SPECS[this.carId].soundProfile);
+    try {
+      if (localStorage.getItem('touge_music_muted') === '1') {
+        this.audio.setMusicMuted(true);
+      }
+    } catch {
+      // ignore
+    }
 
+    this.applyQualityPreset();
     this.setTimeOfDay(this.timeOfDay);
 
     // HDR Selective Emissive Bloom post-processing (skip multi-pass on software WebGL)
@@ -435,11 +515,20 @@ export class GameEngine {
     if (code === 'ShiftLeft' || code === 'ShiftRight') this.input.nitro = true;
 
     if (!e.repeat) {
-      if (code === 'KeyC' && this.phase === 'playing') this.cycleCamera();
-      if (code === 'KeyR' && this.phase === 'playing') this.resetCarOnTrack();
+      if (code === 'KeyC' && this.phase === 'playing' && !this.photoMode) this.cycleCamera();
+      if (code === 'KeyR' && this.phase === 'playing' && !this.photoMode) this.resetCarOnTrack();
+      if (code === 'KeyP' && this.phase === 'playing') {
+        if (this.photoMode) this.exitPhotoMode();
+        else this.enterPhotoMode();
+      }
+      if (code === 'KeyN') this.toggleMusicMute();
       if (code === 'KeyM') this.toggleMute();
-      if (code === 'Escape' && (this.phase === 'playing' || this.phase === 'paused')) {
-        this.setPhase(this.phase === 'playing' ? 'paused' : 'playing');
+      if (code === 'Escape') {
+        if (this.photoMode) {
+          this.exitPhotoMode();
+        } else if (this.phase === 'playing' || this.phase === 'paused') {
+          this.setPhase(this.phase === 'playing' ? 'paused' : 'playing');
+        }
       }
       if ((code === 'Enter' || code === 'Space') && this.phase === 'title') {
         this.startRace(this.mode);
@@ -531,11 +620,23 @@ export class GameEngine {
     this.audio.unlock();
     this.mode = mode;
     this.phase = 'playing';
-    this.timeRemaining = mode === 'attack' ? 120 : 0;
+    this.photoMode = false;
+    this.battleResult = null;
+    this.tandemScoreAccum = 0;
+    this.timeRemaining = mode === 'attack' || mode === 'battle' ? 120 : 0;
     this.isGaragePreview = false;
     this.physics.reset(this.state, this.track);
     this.effects.clearSkids();
+
+    if (mode === 'battle') {
+      this.rivalAI.setActive(true);
+      this.rivalAI.reset(this.state.trackIndex);
+    } else {
+      this.rivalAI.setActive(false);
+    }
+
     this.syncCarTransform();
+    this.setTimeOfDay(this.timeOfDay);
     // Snap chase cam smoothly behind car on launch
     const fx = -Math.sin(this.state.heading);
     const fz = -Math.cos(this.state.heading);
@@ -546,10 +647,16 @@ export class GameEngine {
 
   public setPhase(phase: GamePhase) {
     this.phase = phase;
+    if (phase !== 'playing') {
+      this.photoMode = false;
+    }
     if (phase === 'title') {
+      this.rivalAI.setActive(false);
+      this.battleResult = null;
       this.physics.reset(this.state, this.track);
       this.effects.clearSkids();
       this.syncCarTransform();
+      this.setTimeOfDay(this.timeOfDay);
     }
     this.emitHud();
   }
@@ -577,6 +684,19 @@ export class GameEngine {
     this.carRig.dispose();
     this.carRig = createCarModel(carId, this.textures, this.tuning, this.maxAnisotropy, this.isSoftwareGl);
     this.scene.add(this.carRig.root);
+
+    const nextRivalCar: CarId = carId === 'r34' ? 'rx7' : 'r34';
+    if (nextRivalCar !== this.rivalCarId) {
+      this.rivalCarId = nextRivalCar;
+      const wasActive = this.rivalAI.active;
+      this.scene.remove(this.rivalAI.rig.root);
+      this.rivalAI.dispose();
+      this.rivalAI = new RivalAI(nextRivalCar, this.textures, this.track, this.maxAnisotropy, this.isSoftwareGl);
+      this.rivalAI.setActive(wasActive);
+      if (wasActive) this.rivalAI.reset(this.state.trackIndex);
+      this.scene.add(this.rivalAI.rig.root);
+    }
+
     this.reflectorHideList = [
       this.lakeReflector.mesh,
       this.roadReflector.mesh,
@@ -592,35 +712,168 @@ export class GameEngine {
     this.carRig.applyTuning(this.tuning, this.maxAnisotropy);
   }
 
+  public setWeather(w: WeatherMode) {
+    this.weather = w;
+    this.weatherSystem.setWeather(w);
+    try {
+      localStorage.setItem('touge_weather', w);
+    } catch {
+      // ignore
+    }
+    this.setTimeOfDay(this.timeOfDay);
+    this.emitHud();
+  }
+
+  public setGraphicsQuality(q: GraphicsQuality) {
+    this.graphicsQuality = q;
+    this.weatherSystem.setQuality(q);
+    try {
+      localStorage.setItem('touge_quality', q);
+    } catch {
+      // ignore
+    }
+    this.applyQualityPreset();
+    this.emitHud();
+  }
+
+  private applyQualityPreset() {
+    if (this.isSoftwareGl) {
+      this.renderer.setPixelRatio(1);
+      this.renderer.shadowMap.enabled = false;
+      this.sunLight.castShadow = false;
+      return;
+    }
+    const dpr = window.devicePixelRatio || 1;
+    if (this.graphicsQuality === 'low') {
+      this.renderer.setPixelRatio(1);
+      this.renderer.shadowMap.enabled = false;
+      this.sunLight.castShadow = false;
+    } else if (this.graphicsQuality === 'medium') {
+      this.renderer.setPixelRatio(Math.min(dpr, 1.5));
+      this.renderer.shadowMap.enabled = true;
+      this.sunLight.castShadow = true;
+    } else {
+      this.renderer.setPixelRatio(Math.min(dpr, 2));
+      this.renderer.shadowMap.enabled = true;
+      this.sunLight.castShadow = true;
+    }
+    const w = Math.max(1, this.container.clientWidth);
+    const h = Math.max(1, this.container.clientHeight);
+    this.renderer.setSize(w, h);
+    if (this.composer && this.bloomPass) {
+      this.composer.setPixelRatio(this.renderer.getPixelRatio());
+      this.composer.setSize(w, h);
+      this.bloomPass.resolution.set(
+        Math.max(1, Math.floor(w * 0.5)),
+        Math.max(1, Math.floor(h * 0.5))
+      );
+    }
+  }
+
+  public toggleMusicMute() {
+    this.audio.unlock();
+    const next = !this.audio.isMusicMuted();
+    this.audio.setMusicMuted(next);
+    try {
+      localStorage.setItem('touge_music_muted', next ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    this.emitHud();
+  }
+
+  public enterPhotoMode() {
+    if (this.phase !== 'playing') return;
+    this.photoMode = true;
+    this.isGaragePreview = false;
+    this.photoYaw = this.state.heading + 0.68;
+    this.photoPitch = 0.22;
+    this.photoDist = 6.9;
+    this.photoSettings = {
+      ...DEFAULT_PHOTO_SETTINGS,
+      exposure: ATMOSPHERES[this.timeOfDay].exposure,
+      bloom: this.baseBloomStrength,
+    };
+    this.emitHud();
+  }
+
+  public exitPhotoMode() {
+    this.photoMode = false;
+    this.setTimeOfDay(this.timeOfDay);
+    this.emitHud();
+  }
+
+  public updatePhotoSettings(partial: Partial<PhotoSettings>) {
+    this.photoSettings = { ...this.photoSettings, ...partial };
+    if (this.photoMode) {
+      this.renderer.toneMappingExposure = this.photoSettings.exposure;
+      if (this.bloomPass) {
+        this.bloomPass.strength = this.photoSettings.bloom;
+      }
+      if (this.colorGradePass) {
+        applyPhotoFilter(this.colorGradePass, this.timeOfDay, this.photoSettings.filter);
+      }
+    }
+  }
+
+  public adjustPhotoCamera(dx: number, dy: number, zoomDelta: number) {
+    if (!this.photoMode) return;
+    this.photoYaw -= dx * 0.007;
+    this.photoPitch = THREE.MathUtils.clamp(this.photoPitch + dy * 0.006, 0.06, 1.18);
+    this.photoDist = THREE.MathUtils.clamp(this.photoDist + zoomDelta * 0.012, 3.2, 22);
+  }
+
+  public resetPhotoCamera() {
+    this.photoYaw = this.state.heading + 0.68;
+    this.photoPitch = 0.22;
+    this.photoDist = 6.9;
+  }
+
+  public capturePhotoDataUrl(): string {
+    // Render synchronously right before reading back buffer so PNG is never blank
+    this.camera.updateMatrixWorld();
+    if (this.composer && this.graphicsQuality !== 'low' && !this.isSoftwareGl) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
+    return this.renderer.domElement.toDataURL('image/png');
+  }
+
   public setTimeOfDay(tod: TimeOfDay) {
     this.timeOfDay = tod;
     const p = ATMOSPHERES[tod];
-    this.skyDome.uniforms.uTop.value.setHex(p.skyTop);
-    this.skyDome.uniforms.uHorizon.value.setHex(p.skyHorizon);
+    const wp = getWeatherParams(this.weather);
+
+    const skyTop = new THREE.Color(p.skyTop).lerp(new THREE.Color(wp.cloudTint), wp.mistFactor * 0.45);
+    const skyHorizon = new THREE.Color(p.skyHorizon).lerp(new THREE.Color(wp.cloudTint || p.fogColor), wp.mistFactor * 0.52);
+    this.skyDome.uniforms.uTop.value.copy(skyTop);
+    this.skyDome.uniforms.uHorizon.value.copy(skyHorizon);
     if (this.scene.fog instanceof THREE.FogExp2) {
-      this.scene.fog.color.setHex(p.fogColor);
-      this.scene.fog.density = p.fogDensity;
+      this.scene.fog.color.setHex(p.fogColor).lerp(new THREE.Color(0x283344), wp.mistFactor * 0.35);
+      this.scene.fog.density = p.fogDensity * wp.fogMult;
     }
     this.sunLight.color.setHex(p.sunColor);
-    this.sunLight.intensity = p.sunIntensity;
+    this.sunLight.intensity = p.sunIntensity * wp.sunDim;
     this.hemiLight.color.setHex(p.hemiSky);
     this.hemiLight.groundColor.setHex(p.hemiGround);
-    this.hemiLight.intensity = p.hemiIntensity;
-    this.renderer.toneMappingExposure = p.exposure;
+    this.hemiLight.intensity = p.hemiIntensity * (0.7 + wp.sunDim * 0.3);
+    this.renderer.toneMappingExposure = this.photoMode ? this.photoSettings.exposure : p.exposure;
 
-    const lampIntensity = tod === 'midnight' ? 58 : tod === 'dusk' ? 38 : 10;
+    const lampBase = tod === 'midnight' ? 58 : tod === 'dusk' ? 38 : 10;
+    const lampBoost = this.weather === 'storm' ? 1.38 : this.weather === 'rain' ? 1.22 : 1.0;
     for (const pt of this.track.streetLampLights) {
-      pt.intensity = lampIntensity;
+      pt.intensity = lampBase * lampBoost;
     }
 
     const reflAtm = {
-      skyTop: p.skyTop,
-      skyHorizon: p.skyHorizon,
-      fogColor: p.fogColor,
-      fogDensity: p.fogDensity,
+      skyTop: skyTop.getHex(),
+      skyHorizon: skyHorizon.getHex(),
+      fogColor: this.scene.fog instanceof THREE.FogExp2 ? this.scene.fog.color.getHex() : p.fogColor,
+      fogDensity: p.fogDensity * wp.fogMult,
       sunPos: p.sunPos,
       sunColor: p.sunColor,
-      wetness: tod === 'midnight' ? 0.85 : tod === 'dusk' ? 0.72 : 0.42,
+      wetness: Math.max(tod === 'midnight' ? 0.72 : tod === 'dusk' ? 0.55 : 0.32, wp.wetness),
       waterColor: tod === 'midnight' ? 0x060f1c : tod === 'dusk' ? 0x13263d : 0x1b3a56,
     };
     this.lakeReflector.setAtmosphere(reflAtm);
@@ -646,15 +899,19 @@ export class GameEngine {
         this.bloomPass.threshold = 1.25;
       }
     }
-    this.currentBloomStrength = this.baseBloomStrength;
-    if (this.bloomPass) this.bloomPass.strength = this.baseBloomStrength;
+    this.currentBloomStrength = this.photoMode ? this.photoSettings.bloom : this.baseBloomStrength;
+    if (this.bloomPass) this.bloomPass.strength = this.currentBloomStrength;
 
     // Update atmospheric volumetric god-rays + color grading preset
-    const rayIntensity = tod === 'dusk' ? 0.2 : tod === 'dawn' ? 0.16 : 0.085;
+    const rayIntensity = (tod === 'dusk' ? 0.2 : tod === 'dawn' ? 0.16 : 0.085) * wp.sunDim;
     const rayColor = tod === 'midnight' ? 0x8cb8ff : tod === 'dusk' ? 0xffb370 : 0xffe4b8;
     this.godRays.setAtmosphere(p.sunPos, rayColor, rayIntensity);
     if (this.colorGradePass) {
-      applyColorGradePreset(this.colorGradePass, tod);
+      if (this.photoMode) {
+        applyPhotoFilter(this.colorGradePass, tod, this.photoSettings.filter);
+      } else {
+        applyColorGradePreset(this.colorGradePass, tod);
+      }
     }
   }
 
@@ -718,11 +975,49 @@ export class GameEngine {
     this.elapsedTime += dt;
 
     const atm = ATMOSPHERES[this.timeOfDay];
+    const wp = getWeatherParams(this.weather);
     const ctrl = this.pollCombinedInput();
+    const simRunning = this.phase === 'playing' && !this.photoMode;
 
-    // Step simulation when playing
-    if (this.phase === 'playing') {
-      this.physics.step(this.state, ctrl, this.tuning, CAR_SPECS[this.carId], this.track, dt);
+    // Smooth tunnel factor for echo reverb + rain muffling (tunnel spans s in [0.74, 0.88])
+    const s = this.state.progress;
+    const rawTunnel = s >= 0.725 && s <= 0.895
+      ? Math.min(1, Math.min((s - 0.725) / 0.015, (0.895 - s) / 0.015))
+      : 0;
+    this.tunnelFactor = THREE.MathUtils.damp(this.tunnelFactor, rawTunnel, 5.5, dt);
+    this.inTunnel = s >= 0.74 && s <= 0.88;
+
+    // Step simulation when playing and not frozen in Photo Mode
+    if (simRunning) {
+      this.physics.step(this.state, ctrl, this.tuning, CAR_SPECS[this.carId], this.track, dt, wp.gripMult);
+
+      // Update 1v1 AI drift rival in battle mode
+      if (this.mode === 'battle') {
+        this.rivalTel = this.rivalAI.update(
+          dt,
+          this.elapsedTime,
+          this.state.position,
+          this.state.progress,
+          this.state.lapNumber,
+          this.state.isDrifting,
+          atm.nightFactor,
+          wp.gripMult
+        );
+
+        // Tandem drift proximity bonus!
+        if (this.rivalTel.tandemActive) {
+          this.tandemScoreAccum += dt * 420;
+          if (this.tandemScoreAccum >= 1) {
+            const pts = Math.floor(this.tandemScoreAccum);
+            this.tandemScoreAccum -= pts;
+            this.state.driftScoreCurrent += pts;
+          }
+        }
+      } else {
+        this.rivalTel.active = false;
+        this.rivalTel.tandemActive = false;
+        this.rivalTel.distanceToPlayer = 999;
+      }
 
       if (this.state.justBankedScore > 0) {
         this.audio.playScoreChime(this.state.driftMultiplier);
@@ -742,19 +1037,23 @@ export class GameEngine {
         this.effects.spawnSparks(this.state.wallHitPoint, this.state.velocity, Math.ceil(this.state.wallHitStrength * 14), 0xffcc44);
       }
 
-      // Drift Attack countdown timer
-      if (this.mode === 'attack') {
+      // Drift Attack / 1v1 Battle countdown timer
+      if (this.mode === 'attack' || this.mode === 'battle') {
         this.timeRemaining = Math.max(0, this.timeRemaining - dt);
         if (this.timeRemaining <= 0) {
-          // Final bank
           if (this.state.driftScoreCurrent >= 50) {
             this.state.totalScore += Math.round(this.state.driftScoreCurrent) * this.state.driftMultiplier;
             this.state.driftScoreCurrent = 0;
           }
-          if (this.state.totalScore > this.bestScores.attack) {
-            this.bestScores.attack = this.state.totalScore;
+          if (this.mode === 'battle') {
+            if (this.state.totalScore > this.rivalTel.score) this.battleResult = 'win';
+            else if (this.state.totalScore < this.rivalTel.score) this.battleResult = 'lose';
+            else this.battleResult = 'draw';
+          }
+          if (this.state.totalScore > this.bestScores[this.mode]) {
+            this.bestScores[this.mode] = this.state.totalScore;
             try {
-              localStorage.setItem('touge_best_attack', String(this.bestScores.attack));
+              localStorage.setItem(`touge_best_${this.mode}`, String(this.bestScores[this.mode]));
             } catch {
               // ignore
             }
@@ -769,18 +1068,19 @@ export class GameEngine {
 
     // Sync car transforms & wheels
     this.syncCarTransform();
-    const wheelSpinDelta = (this.state.vForward * dt) / (this.carRig.wheels[0]?.radius || 0.34);
+    const wheelSpinDelta = simRunning ? (this.state.vForward * dt) / (this.carRig.wheels[0]?.radius || 0.34) : 0;
     this.carRig.updateWheels(this.state.steerVisual, wheelSpinDelta, this.tuning.camber, this.tuning.rideHeight);
 
     // Dynamic lights, volumetric headlight/brake haze & exhaust flames
-    const braking = ctrl.brake || ctrl.handbrake;
+    const braking = this.photoMode ? false : ctrl.brake || ctrl.handbrake;
     const reversing = this.state.gear === -1;
-    this.carRig.setLights(braking, reversing, atm.nightFactor);
-    this.carRig.updateVolumetrics(this.elapsedTime, braking, atm.nightFactor, this.state.isNitroActive);
+    const nightBoost = Math.min(1, atm.nightFactor + wp.mistFactor * 0.25);
+    this.carRig.setLights(braking, reversing, nightBoost);
+    this.carRig.updateVolumetrics(this.elapsedTime, braking, nightBoost, this.state.isNitroActive);
     const flameIntensity = this.state.isNitroActive ? 0.95 : this.state.backfirePulse;
     this.carRig.setExhaustFlames(flameIntensity, this.state.isNitroActive);
 
-    // Emit tire smoke & skid marks behind rear tires!
+    // Emit tire smoke, wet rain spray & skid marks behind rear tires!
     const spec = CAR_SPECS[this.carId];
     this._right.set(Math.cos(this.state.heading), 0, -Math.sin(this.state.heading));
     const fx = -Math.sin(this.state.heading);
@@ -799,19 +1099,59 @@ export class GameEngine {
       this.state.position.z - fz * rearOffset + this._right.z * halfTrack
     );
 
-    const isSkidding = this.phase === 'playing' && (this.state.slipRatio > 0.14 || (ctrl.handbrake && this.state.speedKmh > 18));
-    this.effects.updateSkids(this._rearL, this._rearR, this._right, isSkidding, this.state.slipRatio);
+    if (simRunning) {
+      const isSkidding = this.state.slipRatio > 0.14 || (ctrl.handbrake && this.state.speedKmh > 18);
+      this.effects.updateSkids(this._rearL, this._rearR, this._right, isSkidding, this.state.slipRatio);
 
-    if (isSkidding) {
-      this.smokeAccum += dt * (12 + this.state.slipRatio * 24);
-      while (this.smokeAccum >= 1) {
-        this.smokeAccum -= 1;
-        this.effects.spawnSmoke(this._rearL, this.state.velocity, this.state.slipRatio);
-        this.effects.spawnSmoke(this._rearR, this.state.velocity, this.state.slipRatio);
+      if (isSkidding) {
+        this.smokeAccum += dt * (12 + this.state.slipRatio * 24);
+        while (this.smokeAccum >= 1) {
+          this.smokeAccum -= 1;
+          if (wp.rainIntensity > 0.4 && Math.random() < 0.55) {
+            this.effects.spawnRainSpray(this._rearL, this.state.velocity, this.state.slipRatio);
+            this.effects.spawnRainSpray(this._rearR, this.state.velocity, this.state.slipRatio);
+          } else {
+            this.effects.spawnSmoke(this._rearL, this.state.velocity, this.state.slipRatio);
+            this.effects.spawnSmoke(this._rearR, this.state.velocity, this.state.slipRatio);
+          }
+        }
       }
+
+      // Rooster-tail wet spray at speed in rain/storm even when driving straight
+      if (wp.rainIntensity > 0.4 && this.state.speedKmh > 40 && !this.inTunnel) {
+        this.photoSmokeAccum += dt * (wp.rainIntensity * 14 * Math.min(1.5, this.state.speedKmh / 100));
+        while (this.photoSmokeAccum >= 1) {
+          this.photoSmokeAccum -= 1;
+          this.effects.spawnRainSpray(this._rearL, this.state.velocity, 0.55);
+          this.effects.spawnRainSpray(this._rearR, this.state.velocity, 0.55);
+        }
+      }
+
+      // Rival smoke / rain spray
+      if (this.rivalTel.active && (this.rivalTel.isDrifting || (wp.rainIntensity > 0.4 && !this.inTunnel))) {
+        this.rivalSmokeAccum += dt * (this.rivalTel.isDrifting ? 14 : 6);
+        while (this.rivalSmokeAccum >= 1) {
+          this.rivalSmokeAccum -= 1;
+          if (wp.rainIntensity > 0.4) {
+            this.effects.spawnRainSpray(this.rivalTel.rearL, this.rivalTel.velocity, this.rivalTel.slipRatio + 0.35);
+            this.effects.spawnRainSpray(this.rivalTel.rearR, this.rivalTel.velocity, this.rivalTel.slipRatio + 0.35);
+          } else {
+            this.effects.spawnSmoke(this.rivalTel.rearL, this.rivalTel.velocity, this.rivalTel.slipRatio);
+            this.effects.spawnSmoke(this.rivalTel.rearR, this.rivalTel.velocity, this.rivalTel.slipRatio);
+          }
+        }
+      }
+
+      this.effects.update(dt, this.state.position);
+      this.weatherSystem.update(dt, this.state.position, this.state.velocity, this.inTunnel, () => {
+        this.audio.playThunder();
+      });
     }
 
-    this.effects.update(dt, this.state.position);
+    // Lightning flash boosts directional sun + sky momentarily during storm
+    const flash = this.weatherSystem.lightningFlash;
+    this.sunLight.intensity = atm.sunIntensity * wp.sunDim + flash * 5.8;
+    this.hemiLight.intensity = atm.hemiIntensity * (0.7 + wp.sunDim * 0.3) + flash * 2.2;
 
     // Keep directional shadow frustum tightly locked around car!
     this.sunLight.position.set(
@@ -822,12 +1162,12 @@ export class GameEngine {
     this.sunLight.target.position.copy(this.state.position);
     this.skyDome.mesh.position.copy(this.state.position);
     this.godRays.update(this.elapsedTime, this.state.position);
-    this.track.updateVolumetrics(this.elapsedTime, atm.nightFactor);
+    this.track.updateVolumetrics(this.elapsedTime, nightBoost);
 
     // Update camera
     this.updateCamera(dt, fx, fz);
 
-    // Update procedural audio
+    // Update procedural audio (with tunnel echo reverb, rain bed, rival rumble & synthwave soundtrack!)
     this.audio.update(
       this.state.rpmNorm,
       ctrl.throttle,
@@ -835,7 +1175,10 @@ export class GameEngine {
       this.state.slipRatio,
       this.state.speedKmh,
       this.state.isNitroActive,
-      this.phase === 'playing'
+      simRunning,
+      this.tunnelFactor,
+      this.weather,
+      this.rivalTel.distanceToPlayer
     );
 
     // Position car-tracking wet-asphalt puddle reflector flush beneath chassis
@@ -843,31 +1186,38 @@ export class GameEngine {
     const reflY = roadSample ? Math.min(this.state.position.y, roadSample.position.y) + 0.032 : this.state.position.y + 0.032;
     this.roadReflector.mesh.position.set(this.state.position.x, reflY, this.state.position.z);
 
-    // Update real-time planar reflections (skip expensive multi-pass on software WebGL)
+    // Update real-time planar reflections based on graphics quality preset & GPU capability
     this.camera.updateMatrixWorld();
-    if (this.isSoftwareGl) {
+    if (this.isSoftwareGl || this.graphicsQuality === 'low') {
       this.lakeReflector.tickFallback(this.elapsedTime);
       this.roadReflector.tickFallback(this.elapsedTime);
     } else {
       this.lakeReflector.render(this.renderer, this.scene, this.camera, this.elapsedTime, this.reflectorHideList);
-      if (this.cameraMode !== 'hood' || this.phase === 'title' || this.isGaragePreview) {
+      if (this.graphicsQuality === 'high' && (this.cameraMode !== 'hood' || this.phase === 'title' || this.isGaragePreview || this.photoMode)) {
         this.roadReflector.render(this.renderer, this.scene, this.camera, this.elapsedTime, this.reflectorHideList);
+      } else {
+        this.roadReflector.tickFallback(this.elapsedTime);
       }
     }
 
-    // Render frame (HDR bloom + cinematic color grading on GPU, direct render on software WebGL)
-    if (this.composer && this.bloomPass) {
-      const targetBloom =
-        this.baseBloomStrength +
-        (this.state.isNitroActive ? 0.14 : 0) +
-        (ctrl.brake ? 0.06 : 0) +
-        Math.min(0.12, this.camShake * 0.14);
-      this.currentBloomStrength = THREE.MathUtils.damp(this.currentBloomStrength, targetBloom, 8.0, dt);
-      this.bloomPass.strength = this.currentBloomStrength;
+    // Render frame (HDR bloom + cinematic color grading on medium/high GPU, direct render on low/software)
+    if (this.composer && this.bloomPass && this.graphicsQuality !== 'low') {
+      if (this.photoMode) {
+        this.bloomPass.strength = this.photoSettings.bloom;
+      } else {
+        const targetBloom =
+          this.baseBloomStrength +
+          (this.state.isNitroActive ? 0.14 : 0) +
+          (ctrl.brake ? 0.06 : 0) +
+          Math.min(0.12, this.camShake * 0.14) +
+          flash * 0.35;
+        this.currentBloomStrength = THREE.MathUtils.damp(this.currentBloomStrength, targetBloom, 8.0, dt);
+        this.bloomPass.strength = this.currentBloomStrength;
+      }
       if (this.colorGradePass) {
         this.currentNitroSurge = THREE.MathUtils.damp(
           this.currentNitroSurge,
-          this.state.isNitroActive ? 1.0 : 0.0,
+          this.state.isNitroActive && !this.photoMode ? 1.0 : 0.0,
           7.0,
           dt
         );
@@ -893,6 +1243,26 @@ export class GameEngine {
     const sy = (Math.random() - 0.5) * this.camShake * 0.5;
 
     let targetFov = 62;
+
+    if (this.photoMode) {
+      const horiz = Math.cos(this.photoPitch) * this.photoDist;
+      const vert = Math.sin(this.photoPitch) * this.photoDist;
+      this._v1.set(
+        this.state.position.x + Math.sin(this.photoYaw) * horiz,
+        this.state.position.y + 0.9 + vert,
+        this.state.position.z + Math.cos(this.photoYaw) * horiz
+      );
+      this._v2.set(this.state.position.x, this.state.position.y + 0.85, this.state.position.z);
+      this.camPos.lerp(this._v1, 1 - Math.exp(-12 * dt));
+      this.camTarget.lerp(this._v2, 1 - Math.exp(-14 * dt));
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, this.photoSettings.fov, 10, dt);
+      this.camera.updateProjectionMatrix();
+      this.camera.position.copy(this.camPos);
+      this.camera.lookAt(this.camTarget);
+      this.camera.rotation.z += THREE.MathUtils.degToRad(this.photoSettings.rollDeg);
+      void this._v3;
+      return;
+    }
 
     if (this.phase === 'title') {
       const dist = 7.4;
@@ -939,7 +1309,6 @@ export class GameEngine {
       this.camTarget.copy(this._v2);
       targetFov = 70 + Math.min(14, this.state.speedKmh * 0.08) + (this.state.isNitroActive ? 8 : 0);
     } else {
-      // Dynamic Drift Chase Cam — follows velocity vector slightly during slides so you admire the car's sideways angle!
       const isClose = this.cameraMode === 'chase';
       const speedNorm = Math.min(1, this.state.speedKmh / 160);
       let lookX = fx;
@@ -978,7 +1347,6 @@ export class GameEngine {
 
     this.camera.position.set(this.camPos.x + sx, this.camPos.y + sy, this.camPos.z);
     this.camera.lookAt(this.camTarget);
-    // Subtle horizon roll on dynamic drift cam for visceral action feel
     if (this.phase === 'playing' && this.cameraMode === 'drift' && !this.isGaragePreview) {
       this.camera.rotation.z += THREE.MathUtils.clamp(-this.state.slipAngleRad * 0.08, -0.06, 0.06);
     }
@@ -1016,6 +1384,18 @@ export class GameEngine {
       clipBonusFlash: this.state.clipBonusFlash,
       progress: this.state.progress,
       wallHitFlash: this.state.wallHitStrength,
+      weather: this.weather,
+      graphicsQuality: this.graphicsQuality,
+      musicMuted: this.audio.isMusicMuted(),
+      photoMode: this.photoMode,
+      inTunnel: this.inTunnel,
+      rivalActive: this.rivalTel.active,
+      rivalScore: this.rivalTel.score,
+      rivalGapMeters: Math.round(this.rivalTel.gapMeters),
+      rivalX: this.rivalTel.position.x,
+      rivalZ: this.rivalTel.position.z,
+      tandemActive: this.rivalTel.tandemActive,
+      battleResult: this.battleResult,
     });
   }
 
@@ -1039,8 +1419,10 @@ export class GameEngine {
     this.composerRT?.dispose();
     this.composer?.dispose();
     this.godRays.dispose();
+    this.weatherSystem.dispose();
     this.lakeReflector.dispose();
     this.roadReflector.dispose();
+    this.rivalAI.dispose();
     this.carRig.dispose();
     this.track.dispose();
     this.effects.dispose();

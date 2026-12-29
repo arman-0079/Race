@@ -1,9 +1,28 @@
 export type CarId = 'rx7' | 'r34' | 'ae86';
 export type WingStyle = 'stock' | 'ducktail' | 'gt';
 export type TimeOfDay = 'dusk' | 'midnight' | 'dawn';
-export type GameMode = 'free' | 'attack';
+export type WeatherMode = 'clear' | 'misty' | 'rain' | 'storm';
+export type GraphicsQuality = 'low' | 'medium' | 'high';
+export type PhotoFilter = 'none' | 'tokyo_night' | 'film_90s' | 'golden' | 'noir' | 'cyber';
+export type GameMode = 'free' | 'attack' | 'battle';
 export type GamePhase = 'title' | 'playing' | 'paused' | 'finished';
 export type CameraMode = 'drift' | 'chase' | 'hood' | 'orbit';
+
+export interface PhotoSettings {
+  fov: number;        // 28 - 88 deg
+  rollDeg: number;    // -22 - 22 deg
+  exposure: number;   // 0.65 - 1.7
+  bloom: number;      // 0 - 1.4
+  filter: PhotoFilter;
+}
+
+export const DEFAULT_PHOTO_SETTINGS: PhotoSettings = {
+  fov: 46,
+  rollDeg: 0,
+  exposure: 1.08,
+  bloom: 0.5,
+  filter: 'none',
+};
 
 export type PaintFinish = 'gloss' | 'metallic' | 'matte' | 'carbon' | 'forged' | 'satin';
 export type LiveryStyle = 'clean' | 'stripes' | 'rising_sun' | 'fuji_split' | 'sakura' | 'drift_spec' | 'camo';
@@ -233,6 +252,18 @@ export interface HudSnapshot {
   clipBonusFlash: string | null;
   progress: number;       // 0..1 along track
   wallHitFlash: number;   // 0..1
+  weather: WeatherMode;
+  graphicsQuality: GraphicsQuality;
+  musicMuted: boolean;
+  photoMode: boolean;
+  inTunnel: boolean;
+  rivalActive: boolean;
+  rivalScore: number;
+  rivalGapMeters: number; // positive = player leads
+  rivalX: number;
+  rivalZ: number;
+  tandemActive: boolean;
+  battleResult: 'win' | 'lose' | 'draw' | null;
 }
 
 export interface InputState {

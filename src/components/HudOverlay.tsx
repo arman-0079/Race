@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Camera, Gamepad2, Pause, RotateCcw, Sliders, Volume2, VolumeX, Flame } from 'lucide-react';
+import { Aperture, Camera, Gamepad2, Music, Pause, RotateCcw, Sliders, Volume2, VolumeX, Flame } from 'lucide-react';
 import type { HudSnapshot, InputState } from '../game/types';
 import { TouchControls, type TouchMode } from './TouchControls';
 
@@ -7,12 +7,15 @@ interface HudOverlayProps {
   hud: HudSnapshot;
   garageOpen: boolean;
   onToggleMute: () => void;
+  onToggleMusic: () => void;
+  onEnterPhoto: () => void;
   onCycleCamera: () => void;
   onToggleGarage: () => void;
   onResetCar: () => void;
   onPause: () => void;
   onTouchInput: (partial: Partial<InputState>) => void;
   mapCoord: [number, number];
+  rivalMapCoord: [number, number] | null;
 }
 
 function formatTimer(sec: number): string {
@@ -34,12 +37,15 @@ export function HudOverlay({
   hud,
   garageOpen,
   onToggleMute,
+  onToggleMusic,
+  onEnterPhoto,
   onCycleCamera,
   onToggleGarage,
   onResetCar,
   onPause,
   onTouchInput,
   mapCoord,
+  rivalMapCoord,
 }: HudOverlayProps) {
   const [showTouchPad, setShowTouchPad] = useState<boolean>(detectTouchDevice);
   const [touchMode, setTouchMode] = useState<TouchMode>(() => {
@@ -157,6 +163,31 @@ export function HudOverlay({
               </div>
             )}
 
+            {hud.mode === 'battle' && hud.rivalActive && (
+              <div
+                className={`px-3 py-1 rounded-lg border flex items-center gap-2 text-[11px] font-mono-num whitespace-nowrap ${
+                  hud.tandemActive
+                    ? 'border-sky-400/75 text-sky-300'
+                    : 'border-red-500/45 text-white/90'
+                }`}
+                style={{ backgroundColor: 'rgba(10, 13, 20, 0.86)' }}
+              >
+                <span className={hud.rivalGapMeters >= 0 ? 'text-emerald-400 font-bold' : 'text-red-400 font-bold'}>
+                  {hud.rivalGapMeters >= 0 ? `LEAD +${hud.rivalGapMeters}m` : `CHASE ${hud.rivalGapMeters}m`}
+                </span>
+                <span className="text-white/30">|</span>
+                <span className="text-white/65">
+                  Rival <span className="text-red-400 font-bold">{hud.rivalScore.toLocaleString()}</span>
+                </span>
+                {hud.tandemActive && (
+                  <>
+                    <span className="text-white/30">|</span>
+                    <span className="text-sky-300 font-display font-bold tracking-wide">TANDEM</span>
+                  </>
+                )}
+              </div>
+            )}
+
             {hud.clipBonusFlash && (
               <div
                 className="px-2.5 py-0.5 sm:px-3.5 sm:py-1 rounded-md border border-emerald-400/50 text-emerald-300 font-display font-bold text-xs sm:text-sm tracking-wide whitespace-nowrap"
@@ -170,7 +201,7 @@ export function HudOverlay({
           {/* Top-right: Controls (>= 44px on mobile) + Minimap + Compact Mobile Speed */}
           <div className="flex flex-col items-end gap-1.5 sm:gap-2">
             <div className="pointer-events-auto flex items-center gap-1 sm:gap-1.5 flex-wrap justify-end">
-              {hud.mode === 'attack' && (
+              {(hud.mode === 'attack' || hud.mode === 'battle') && (
                 <div
                   className={`px-2.5 sm:px-3.5 min-h-[40px] sm:min-h-[38px] flex items-center rounded-lg border font-mono-num font-bold text-xs sm:text-sm ${
                     hud.timeRemaining <= 15
@@ -195,6 +226,16 @@ export function HudOverlay({
                 style={{ backgroundColor: 'rgba(10, 13, 20, 0.84)' }}
               >
                 <Gamepad2 className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={onEnterPhoto}
+                title="Photo Mode (P)"
+                className="min-h-[40px] min-w-[40px] sm:h-9 sm:w-9 sm:min-h-0 sm:min-w-0 rounded-lg border border-white/12 flex items-center justify-center text-white/80 hover:text-amber-300 hover:border-amber-400/60 transition-colors cursor-pointer"
+                style={{ backgroundColor: 'rgba(10, 13, 20, 0.84)' }}
+              >
+                <Aperture className="w-4 h-4" />
               </button>
 
               <button
@@ -230,6 +271,20 @@ export function HudOverlay({
                 style={{ backgroundColor: 'rgba(10, 13, 20, 0.84)' }}
               >
                 <RotateCcw className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={onToggleMusic}
+                title="Toggle Soundtrack (N)"
+                className={`min-h-[40px] min-w-[40px] sm:h-9 sm:w-9 sm:min-h-0 sm:min-w-0 rounded-lg border flex items-center justify-center transition-colors cursor-pointer ${
+                  hud.musicMuted
+                    ? 'border-white/12 text-white/35 hover:text-white/70'
+                    : 'border-amber-500/45 text-amber-300 hover:border-amber-400'
+                }`}
+                style={{ backgroundColor: 'rgba(10, 13, 20, 0.84)' }}
+              >
+                <Music className="w-4 h-4" />
               </button>
 
               <button
@@ -294,6 +349,16 @@ export function HudOverlay({
                     strokeWidth="3.5"
                     strokeLinejoin="round"
                   />
+                  {rivalMapCoord && (
+                    <circle
+                      cx={50 + rivalMapCoord[0] * 42}
+                      cy={50 + rivalMapCoord[1] * 42}
+                      r="3.8"
+                      fill="#ef4444"
+                      stroke="#0b0e14"
+                      strokeWidth="1.3"
+                    />
+                  )}
                   <circle
                     cx={50 + mapCoord[0] * 42}
                     cy={50 + mapCoord[1] * 42}
