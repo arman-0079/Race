@@ -70,6 +70,7 @@ export class WeatherSystem {
 
   private weather: WeatherMode = 'clear';
   private quality: GraphicsQuality = 'high';
+  private particleScale = 1.0;
   private lightningCooldown = 6.5;
   public lightningFlash = 0;
 
@@ -121,11 +122,16 @@ export class WeatherSystem {
     this.syncDrawRange();
   }
 
+  public setParticleScale(scale: number) {
+    this.particleScale = Math.min(1, Math.max(0.2, scale));
+    this.syncDrawRange();
+  }
+
   private syncDrawRange() {
     const params = WEATHER_PARAMS[this.weather];
     const qualityCap =
       this.quality === 'low' ? 280 : this.quality === 'medium' ? 560 : MAX_RAIN_DROPS;
-    this.activeDrops = Math.round(qualityCap * params.rainIntensity);
+    this.activeDrops = Math.round(qualityCap * this.particleScale * params.rainIntensity);
     this.rainGeo.setDrawRange(0, this.activeDrops * 2);
     this.rainLines.visible = this.activeDrops > 0;
     this.rainMat.opacity = this.weather === 'storm' ? 0.46 : this.weather === 'rain' ? 0.34 : 0.16;

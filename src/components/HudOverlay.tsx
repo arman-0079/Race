@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Aperture, Camera, Gamepad2, Music, Pause, RotateCcw, Sliders, Volume2, VolumeX, Flame } from 'lucide-react';
+import { memo, useEffect, useMemo, useState } from 'react';
+import { Aperture, Camera, Gamepad2, Music, Pause, RotateCcw, Sliders, SlidersHorizontal, Volume2, VolumeX, Flame } from 'lucide-react';
 import type { HudSnapshot, InputState } from '../game/types';
 import { TouchControls, type TouchMode } from './TouchControls';
 
@@ -13,6 +13,7 @@ interface HudOverlayProps {
   onToggleGarage: () => void;
   onResetCar: () => void;
   onPause: () => void;
+  onOpenSettings: () => void;
   onTouchInput: (partial: Partial<InputState>) => void;
   mapCoord: [number, number];
   rivalMapCoord: [number, number] | null;
@@ -33,7 +34,7 @@ function detectTouchDevice(): boolean {
   );
 }
 
-export function HudOverlay({
+export const HudOverlay = memo(function HudOverlay({
   hud,
   garageOpen,
   onToggleMute,
@@ -43,6 +44,7 @@ export function HudOverlay({
   onToggleGarage,
   onResetCar,
   onPause,
+  onOpenSettings,
   onTouchInput,
   mapCoord,
   rivalMapCoord,
@@ -101,9 +103,10 @@ export function HudOverlay({
   const rpmDashOffset = rpmArcTotal * (1 - hud.rpmNorm);
   const rpmColor = hud.rpmNorm > 0.85 ? '#ef4444' : hud.rpmNorm > 0.65 ? '#f59e0b' : '#e2e8f0';
 
-  const polylinePts = hud.minimapTrack
-    .map(([nx, nz]) => `${50 + nx * 42},${50 + nz * 42}`)
-    .join(' ');
+  const polylinePts = useMemo(
+    () => hud.minimapTrack.map(([nx, nz]) => `${50 + nx * 42},${50 + nz * 42}`).join(' '),
+    [hud.minimapTrack]
+  );
 
   return (
     <>
@@ -299,6 +302,16 @@ export function HudOverlay({
 
               <button
                 type="button"
+                onClick={onOpenSettings}
+                title="Graphics Settings"
+                className="min-h-[40px] min-w-[40px] sm:h-9 sm:w-9 sm:min-h-0 sm:min-w-0 rounded-lg border border-white/12 flex items-center justify-center text-white/80 hover:text-amber-300 hover:border-amber-400/60 transition-colors cursor-pointer"
+                style={{ backgroundColor: 'rgba(10, 13, 20, 0.84)' }}
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
                 onClick={onPause}
                 title="Pause (Esc)"
                 className="min-h-[40px] min-w-[40px] sm:h-9 sm:w-9 sm:min-h-0 sm:min-w-0 rounded-lg border border-white/12 flex items-center justify-center text-white/80 hover:text-white hover:border-white/35 transition-colors cursor-pointer"
@@ -467,4 +480,4 @@ export function HudOverlay({
       />
     </>
   );
-}
+});

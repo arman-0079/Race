@@ -43,6 +43,9 @@ export interface TougeTrack {
   clippingZones: ClippingZone[];
   sakuraBounds: { cx: number; cz: number; radius: number };
   updateVolumetrics: (elapsedTime: number, nightFactor: number) => void;
+  setDetailFraction: (fraction: number) => void;
+  setAOIntensity: (intensity: number) => void;
+  setVolumetricsEnabled: (enabled: boolean) => void;
   queryClosest: (x: number, z: number, hintIndex?: number) => {
     index: number;
     sample: TrackSample;
@@ -864,9 +867,44 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
     })
   );
 
-  // --- 10. NOISE-CLUSTERED INSTANCED VALLEY VILLAGE & MOUNTAIN CEDAR FOREST ---
-  group.add(buildInstancedValleyVillage({ halfW, queryClosest, terrainHeightAt: sampleTerrainHeight }));
-  group.add(buildInstancedMountainForest({ halfW, queryClosest, terrainHeightAt: sampleTerrainHeight }));
+  const villageGroup = buildInstancedValleyVillage({ halfW, queryClosest, terrainHeightAt: sampleTerrainHeight });
+  const forestGroup = buildInstancedMountainForest({ halfW, queryClosest, terrainHeightAt: sampleTerrainHeight });
+  group.add(villageGroup);
+  group.add(forestGroup);
+
+  // Cache foliage & outer-world InstancedMesh original capacities for zero-GC LOD scaling
+  const lodInstanced: { mesh: THREE.InstancedMesh; fullCount: number; minCount: number }[] = [];
+  const registerLodGroup = (obj: THREE.Object3D, minFrac: number) => {
+    obj.traverse((child) => {
+      if ((child as THREE.InstancedMesh).isInstancedMesh) {
+        const inst = child as THREE.InstancedMesh;
+        if (inst.count > 4) {
+          lodInstanced.push({
+            mesh: inst,
+            fullCount: inst.count,
+            minCount: Math.max(1, Math.floor(inst.count * minFrac)),
+          });
+        }
+      }
+    });
+  };
+  registerLodGroup(forestGroup, 0.25);
+  registerLodGroup(villageGroup, 0.45);
+  // Register roadside foliage instances captured inside group
+  group.traverse((child) => {
+    if ((child as THREE.InstancedMesh).isInstancedMesh) {
+      const inst = child as THREE.InstancedMesh;
+      if (inst.geometry === sakuraTrunkGeo || inst.geometry === sakuraCanopyGeo || inst.geometry === cedarGeo || inst.geometry === bambooGeo || inst.geometry === rockGeo) {
+        lodInstanced.push({
+          mesh: inst,
+          fullCount: inst.count,
+          minCount: Math.max(1, Math.floor(inst.count * 0.3)),
+        });
+      }
+    }
+  });
+
+  let volumetricsEnabled = true;
 
   return {
     group,
@@ -879,10 +917,28 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
     clippingZones,
     sakuraBounds: { cx: mapCx, cz: mapCz, radius: 180 },
     updateVolumetrics: (elapsedTime: number, nightFactor: number) => {
+      lampVolumetrics.mesh.visible = volumetricsEnabled;
+      tunnelVolumetrics.mesh.visible = volumetricsEnabled;
+      if (!volumetricsEnabled) return;
       lampVolumetrics.setTime(elapsedTime);
       lampVolumetrics.setIntensity(0.06 + nightFactor * 0.28);
       tunnelVolumetrics.setTime(elapsedTime);
       tunnelVolumetrics.setIntensity(0.14 + nightFactor * 0.14);
+    },
+    setDetailFraction: (fraction: number) => {
+      const f = Math.min(1, Math.max(0.25, fraction));
+      for (let i = 0; i < lodInstanced.length; i++) {
+        const entry = lodInstanced[i];
+        entry.mesh.count = Math.max(entry.minCount, Math.round(entry.fullCount * f));
+      }
+    },
+    setAOIntensity: (intensity: number) => {
+      roadMat.aoMapIntensity = intensity;
+    },
+    setVolumetricsEnabled: (enabled: boolean) => {
+      volumetricsEnabled = enabled;
+      lampVolumetrics.mesh.visible = enabled;
+      tunnelVolumetrics.mesh.visible = enabled;
     },
     queryClosest,
     dispose: () => {

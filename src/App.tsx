@@ -1,5 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { GameEngine } from './game/GameEngine';
+import {
+  GRAPHICS_PRESETS,
+  loadGraphicsSettings,
+  saveGraphicsSettings,
+  type GraphicsSettings,
+  type PerformanceTelemetry,
+} from './game/graphicsSettings';
 import {
   CAR_SPECS,
   DEFAULT_PHOTO_SETTINGS,
@@ -19,6 +26,7 @@ import { HudOverlay } from './components/HudOverlay';
 import { TuningDock } from './components/TuningDock';
 import { PauseFinishModal } from './components/PauseFinishModal';
 import { PhotoModeOverlay } from './components/PhotoModeOverlay';
+import { GraphicsSettingsModal } from './components/GraphicsSettingsModal';
 
 function loadSavedTuning(): TuningConfig {
   try {
@@ -50,17 +58,11 @@ export default function App() {
     }
     return 'clear';
   });
-  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(() => {
-    try {
-      const q = localStorage.getItem('touge_quality');
-      if (q === 'low' || q === 'medium' || q === 'high') return q;
-    } catch {
-      // ignore
-    }
-    return typeof window !== 'undefined' && (window.innerWidth < 768 || window.matchMedia('(pointer: coarse)').matches)
-      ? 'medium'
-      : 'high';
-  });
+  const [graphicsSettings, setGraphicsSettings] = useState<GraphicsSettings>(loadGraphicsSettings);
+  const graphicsQuality: GraphicsQuality =
+    graphicsSettings.preset === 'custom' ? 'high' : graphicsSettings.preset;
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [telemetry, setTelemetry] = useState<PerformanceTelemetry | null>(null);
   const [tuning, setTuning] = useState<TuningConfig>(loadSavedTuning);
   const [garageOpen, setGarageOpen] = useState(false);
   const [contextLost, setContextLost] = useState(false);
@@ -151,17 +153,32 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
-      if (e.code === 'KeyH' && !e.repeat && !hud.photoMode) {
+      if (e.code === 'KeyH' && !e.repeat && !hud.photoMode && !settingsOpen) {
         setGarageOpen((prev) => {
           const next = !prev;
           engineRef.current?.setGaragePreview(next);
           return next;
         });
+      } else if (e.code === 'Escape' && settingsOpen) {
+        setSettingsOpen(false);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [hud.photoMode]);
+  }, [hud.photoMode, settingsOpen]);
+
+  // Poll performance telemetry ONLY while Graphics Settings modal is open
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const sample = () => {
+      if (engineRef.current) {
+        setTelemetry(engineRef.current.getPerformanceTelemetry());
+      }
+    };
+    sample();
+    const id = window.setInterval(sample, 500);
+    return () => window.clearInterval(id);
+  }, [settingsOpen]);
 
   const handleSelectCar = useCallback((nextCar: CarId) => {
     setCarId(nextCar);
@@ -205,9 +222,70 @@ export default function App() {
     engineRef.current?.setWeather(w);
   }, []);
 
-  const handleChangeQuality = useCallback((q: GraphicsQuality) => {
-    setGraphicsQuality(q);
-    engineRef.current?.setGraphicsQuality(q);
+  const handleChangeGraphicsSettings = useCallback((next: GraphicsSettings) => {
+    setGraphicsSettings(next);
+    saveGraphicsSettings(next);
+    engineRef.current?.setGraphicsSettings(next);
+  }, []);
+
+  const handleApplyGraphicsPreset = useCallback((q: GraphicsQuality) => {
+    const next: GraphicsSettings = { ...GRAPHICS_PRESETS[q] };
+    setGraphicsSettings(next);
+    saveGraphicsSettings(next);
+    engineRef.current?.setGraphicsSettings(next);
+  }, []);
+
+  const handleOpenSettings = useCallback(() => {
+    setSettingsOpen(true);
+  }, []);
+
+  const handleCloseSettings = useCallback(() => {
+    setSettingsOpen(false);
+  }, []);
+
+  const handleOpenGarage = useCallback(() => {
+    setGarageOpen(true);
+    engineRef.current?.setGaragePreview(true);
+  }, []);
+
+  const handleToggleMute = useCallback(() => {
+    engineRef.current?.toggleMute();
+  }, []);
+
+  const handleToggleMusic = useCallback(() => {
+    engineRef.current?.toggleMusicMute();
+  }, []);
+
+  const handleCycleCamera = useCallback(() => {
+    engineRef.current?.cycleCamera();
+  }, []);
+
+  const handleResetCar = useCallback(() => {
+    engineRef.current?.resetCarOnTrack();
+  }, []);
+
+  const handlePause = useCallback(() => {
+    setGarageOpen(false);
+    engineRef.current?.setGaragePreview(false);
+    engineRef.current?.setPhase('paused');
+  }, []);
+
+  const handleResetPhotoCamera = useCallback(() => {
+    engineRef.current?.resetPhotoCamera();
+  }, []);
+
+  const handleResume = useCallback(() => {
+    engineRef.current?.setPhase('playing');
+  }, []);
+
+  const handleRestart = useCallback(() => {
+    engineRef.current?.startRace(mode);
+  }, [mode]);
+
+  const handleTitle = useCallback(() => {
+    setGarageOpen(false);
+    engineRef.current?.setGaragePreview(false);
+    engineRef.current?.setPhase('title');
   }, []);
 
   const handleToggleGarage = useCallback(() => {
@@ -265,14 +343,15 @@ export default function App() {
     }
   }, [carId]);
 
-  const handlePointerDown = (e: React.PointerEvent) => {
+  const handlePointerDown = useCallback((e: React.PointerEvent) => {
+    if (settingsOpen) return;
     if (!garageOpen && hud.phase !== 'title' && !hud.photoMode) return;
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLButtonElement) return;
     draggingRef.current = true;
     lastXRef.current = e.clientX;
     lastYRef.current = e.clientY;
-  };
-  const handlePointerMove = (e: React.PointerEvent) => {
+  }, [settingsOpen, garageOpen, hud.phase, hud.photoMode]);
+  const handlePointerMove = useCallback((e: React.PointerEvent) => {
     if (!draggingRef.current) return;
     const dx = e.clientX - lastXRef.current;
     const dy = e.clientY - lastYRef.current;
@@ -283,22 +362,26 @@ export default function App() {
     } else {
       engineRef.current?.rotateOrbit(dx);
     }
-  };
-  const handlePointerUp = () => {
+  }, [hud.photoMode]);
+  const handlePointerUp = useCallback(() => {
     draggingRef.current = false;
-  };
-  const handleWheel = (e: React.WheelEvent) => {
-    if (!hud.photoMode) return;
+  }, []);
+  const handleWheel = useCallback((e: React.WheelEvent) => {
+    if (!hud.photoMode || settingsOpen) return;
     engineRef.current?.adjustPhotoCamera(0, 0, e.deltaY);
-  };
+  }, [hud.photoMode, settingsOpen]);
 
-  const mapCoord: [number, number] = engineRef.current
-    ? engineRef.current.getMinimapCoord(hud.carX, hud.carZ)
-    : [0, 0];
-  const rivalMapCoord: [number, number] | null =
-    engineRef.current && hud.rivalActive
-      ? engineRef.current.getMinimapCoord(hud.rivalX, hud.rivalZ)
-      : null;
+  const mapCoord: [number, number] = useMemo(
+    () => (engineRef.current ? engineRef.current.getMinimapCoord(hud.carX, hud.carZ) : [0, 0]),
+    [hud.carX, hud.carZ]
+  );
+  const rivalMapCoord: [number, number] | null = useMemo(
+    () =>
+      engineRef.current && hud.rivalActive
+        ? engineRef.current.getMinimapCoord(hud.rivalX, hud.rivalZ)
+        : null,
+    [hud.rivalActive, hud.rivalX, hud.rivalZ]
+  );
 
   return (
     <div
@@ -345,12 +428,10 @@ export default function App() {
           onSelectMode={setMode}
           onSelectTime={handleChangeTime}
           onSelectWeather={handleChangeWeather}
-          onSelectQuality={handleChangeQuality}
+          onSelectQuality={handleApplyGraphicsPreset}
           onStart={handleStart}
-          onOpenGarage={() => {
-            setGarageOpen(true);
-            engineRef.current?.setGaragePreview(true);
-          }}
+          onOpenGarage={handleOpenGarage}
+          onOpenSettings={handleOpenSettings}
         />
       )}
 
@@ -359,17 +440,14 @@ export default function App() {
         <HudOverlay
           hud={hud}
           garageOpen={garageOpen}
-          onToggleMute={() => engineRef.current?.toggleMute()}
-          onToggleMusic={() => engineRef.current?.toggleMusicMute()}
+          onToggleMute={handleToggleMute}
+          onToggleMusic={handleToggleMusic}
           onEnterPhoto={handleEnterPhoto}
-          onCycleCamera={() => engineRef.current?.cycleCamera()}
+          onCycleCamera={handleCycleCamera}
           onToggleGarage={handleToggleGarage}
-          onResetCar={() => engineRef.current?.resetCarOnTrack()}
-          onPause={() => {
-            setGarageOpen(false);
-            engineRef.current?.setGaragePreview(false);
-            engineRef.current?.setPhase('paused');
-          }}
+          onResetCar={handleResetCar}
+          onPause={handlePause}
+          onOpenSettings={handleOpenSettings}
           onTouchInput={handleTouchInput}
           mapCoord={mapCoord}
           rivalMapCoord={rivalMapCoord}
@@ -385,7 +463,7 @@ export default function App() {
           onChangeSettings={handleChangePhotoSettings}
           onChangeTime={handleChangeTime}
           onChangeWeather={handleChangeWeather}
-          onResetCamera={() => engineRef.current?.resetPhotoCamera()}
+          onResetCamera={handleResetPhotoCamera}
           onCapture={handleCapturePhoto}
           onExit={handleExitPhoto}
         />
@@ -405,7 +483,7 @@ export default function App() {
           onChangeCar={handleSelectCar}
           onChangeTime={handleChangeTime}
           onChangeWeather={handleChangeWeather}
-          onChangeQuality={handleChangeQuality}
+          onChangeQuality={handleApplyGraphicsPreset}
         />
       )}
 
@@ -413,13 +491,21 @@ export default function App() {
       {(hud.phase === 'paused' || hud.phase === 'finished') && (
         <PauseFinishModal
           hud={hud}
-          onResume={() => engineRef.current?.setPhase('playing')}
-          onRestart={() => engineRef.current?.startRace(mode)}
-          onTitle={() => {
-            setGarageOpen(false);
-            engineRef.current?.setGaragePreview(false);
-            engineRef.current?.setPhase('title');
-          }}
+          onResume={handleResume}
+          onRestart={handleRestart}
+          onTitle={handleTitle}
+          onOpenSettings={handleOpenSettings}
+        />
+      )}
+
+      {/* Advanced Graphics & Adaptive Performance Settings Modal */}
+      {settingsOpen && (
+        <GraphicsSettingsModal
+          settings={graphicsSettings}
+          telemetry={telemetry}
+          onChange={handleChangeGraphicsSettings}
+          onApplyPreset={handleApplyGraphicsPreset}
+          onClose={handleCloseSettings}
         />
       )}
     </div>

@@ -1,4 +1,5 @@
-import { Play, Sliders } from 'lucide-react';
+import { memo } from 'react';
+import { Play, Sliders, SlidersHorizontal } from 'lucide-react';
 import {
   CAR_SPECS,
   type CarId,
@@ -24,9 +25,10 @@ interface TitleOverlayProps {
   onSelectQuality: (q: GraphicsQuality) => void;
   onStart: () => void;
   onOpenGarage: () => void;
+  onOpenSettings: () => void;
 }
 
-export function TitleOverlay({
+export const TitleOverlay = memo(function TitleOverlay({
   selectedCar,
   selectedMode,
   timeOfDay,
@@ -42,6 +44,7 @@ export function TitleOverlay({
   onSelectQuality,
   onStart,
   onOpenGarage,
+  onOpenSettings,
 }: TitleOverlayProps) {
   const carList: CarId[] = ['rx7', 'r34', 'ae86'];
   const best =
@@ -147,7 +150,7 @@ export function TitleOverlay({
               style={{ backgroundColor: 'rgba(10, 13, 20, 0.82)' }}
               title="Graphics Quality"
             >
-              {(['low', 'medium', 'high'] as GraphicsQuality[]).map((q) => (
+              {(['low', 'medium', 'high', 'ultra'] as GraphicsQuality[]).map((q) => (
                 <button
                   key={q}
                   onClick={() => onSelectQuality(q)}
@@ -160,6 +163,15 @@ export function TitleOverlay({
                   {q === 'medium' ? 'Med' : q}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                title="Advanced Graphics Settings"
+                aria-label="Advanced Graphics Settings"
+                className="min-h-[30px] w-[30px] flex items-center justify-center rounded-md text-amber-400 hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+              </button>
             </div>
           </div>
         </div>
@@ -274,4 +286,4 @@ export function TitleOverlay({
       </div>
     </div>
   );
-}
+});

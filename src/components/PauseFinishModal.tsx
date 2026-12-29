@@ -1,4 +1,5 @@
-import { Play, RotateCcw, Home } from 'lucide-react';
+import { memo } from 'react';
+import { Play, RotateCcw, Home, SlidersHorizontal } from 'lucide-react';
 import { getDriftMedal, type HudSnapshot } from '../game/types';
 
 interface PauseFinishModalProps {
@@ -6,9 +7,16 @@ interface PauseFinishModalProps {
   onResume: () => void;
   onRestart: () => void;
   onTitle: () => void;
+  onOpenSettings: () => void;
 }
 
-export function PauseFinishModal({ hud, onResume, onRestart, onTitle }: PauseFinishModalProps) {
+export const PauseFinishModal = memo(function PauseFinishModal({
+  hud,
+  onResume,
+  onRestart,
+  onTitle,
+  onOpenSettings,
+}: PauseFinishModalProps) {
   const isFinished = hud.phase === 'finished';
   const medal = getDriftMedal(hud.totalScore);
 
@@ -116,6 +124,13 @@ export function PauseFinishModal({ hud, onResume, onRestart, onTitle }: PauseFin
             {isFinished ? 'Run Again' : 'Restart Run'}
           </button>
           <button
+            onClick={onOpenSettings}
+            className="flex items-center justify-center gap-2 py-2.5 rounded-lg border border-white/12 text-white/80 hover:text-amber-300 hover:border-amber-400/50 text-sm transition-colors cursor-pointer"
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+            Graphics Settings
+          </button>
+          <button
             onClick={onTitle}
             className="flex items-center justify-center gap-2 py-2.5 rounded-lg border border-white/12 text-white/75 hover:text-white hover:border-white/30 text-sm transition-colors cursor-pointer"
           >
@@ -126,4 +141,4 @@ export function PauseFinishModal({ hud, onResume, onRestart, onTitle }: PauseFin
       </div>
     </div>
   );
-}
+});

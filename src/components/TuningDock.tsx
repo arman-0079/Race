@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { ChevronDown, ChevronUp, RotateCcw } from 'lucide-react';
 import {
   ACCENT_SWATCHES,
@@ -75,7 +75,7 @@ function SliderRow({
   );
 }
 
-export function TuningDock({
+export const TuningDock = memo(function TuningDock({
   open,
   onToggle,
   tuning,
@@ -622,7 +622,7 @@ export function TuningDock({
               <div className="flex flex-col gap-1.5">
                 <span className="text-[11px] text-white/60">Graphics Quality</span>
                 <div className="flex flex-wrap gap-1">
-                  {(['low', 'medium', 'high'] as GraphicsQuality[]).map((q) => (
+                  {(['low', 'medium', 'high', 'ultra'] as GraphicsQuality[]).map((q) => (
                     <button
                       key={q}
                       onClick={() => onChangeQuality(q)}
@@ -643,4 +643,4 @@ export function TuningDock({
       )}
     </div>
   );
-}
+});

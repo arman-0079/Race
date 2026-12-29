@@ -67,6 +67,8 @@ const ColorGradingShader = {
     uGrain: { value: 0.018 },
     uChromatic: { value: 0.0012 },
     uNitroSurge: { value: 0 },
+    uMotionBlur: { value: 0 },
+    uAOStrength: { value: 0.5 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -88,6 +90,8 @@ const ColorGradingShader = {
     uniform float uGrain;
     uniform float uChromatic;
     uniform float uNitroSurge;
+    uniform float uMotionBlur;
+    uniform float uAOStrength;
     varying vec2 vUv;
 
     float cgHash(vec2 p) {
@@ -105,6 +109,15 @@ const ColorGradingShader = {
       float b = texture2D(tDiffuse, vUv + centered * ca).b;
       vec3 col = max(vec3(0.0), vec3(r, g, b));
 
+      // Lightweight radial speed motion blur (0 extra render passes; activates with speed/Nitro!)
+      if (uMotionBlur > 0.005) {
+        vec2 blurDir = centered * uMotionBlur * 0.022 * smoothstep(0.14, 0.72, rDist);
+        vec3 s1 = max(vec3(0.0), texture2D(tDiffuse, clamp(vUv - blurDir, 0.001, 0.999)).rgb);
+        vec3 s2 = max(vec3(0.0), texture2D(tDiffuse, clamp(vUv - blurDir * 2.0, 0.001, 0.999)).rgb);
+        vec3 s3 = max(vec3(0.0), texture2D(tDiffuse, clamp(vUv - blurDir * 3.0, 0.001, 0.999)).rgb);
+        col = col * 0.46 + s1 * 0.24 + s2 * 0.18 + s3 * 0.12;
+      }
+
       // Linear 3-way ASC-CDL-inspired Lift / Gamma / Gain (safe non-zero pow bases for WebGL2/ANGLE)
       vec3 lumaW = vec3(0.2126, 0.7152, 0.0722);
       float luma = dot(col, lumaW);
@@ -119,6 +132,18 @@ const ColorGradingShader = {
       // Filmic S-curve contrast around mid-gray pivot (preserves HDR highlights for OutputPass ACES)
       float pivot = 0.18;
       col = max(vec3(0.0), pivot * pow(max(col / pivot, vec3(0.0001)), vec3(uContrast + uNitroSurge * 0.08)));
+
+      // Subtle screen-space contact/edge AO deepening in shadowed creases when Ambient Occlusion is enabled
+      if (uAOStrength > 0.01) {
+        vec2 texel = vec2(0.0015, 0.0026);
+        float lN = dot(texture2D(tDiffuse, clamp(vUv + vec2(0.0, texel.y), 0.001, 0.999)).rgb, lumaW);
+        float lS = dot(texture2D(tDiffuse, clamp(vUv - vec2(0.0, texel.y), 0.001, 0.999)).rgb, lumaW);
+        float lE = dot(texture2D(tDiffuse, clamp(vUv + vec2(texel.x, 0.0), 0.001, 0.999)).rgb, lumaW);
+        float lW = dot(texture2D(tDiffuse, clamp(vUv - vec2(texel.x, 0.0), 0.001, 0.999)).rgb, lumaW);
+        float avgNb = (lN + lS + lE + lW) * 0.25;
+        float cavity = clamp((avgNb - luma) * 2.2, 0.0, 0.28) * uAOStrength;
+        col *= (1.0 - cavity);
+      }
 
       // Vibrance (boosts muted hues like dusk mountain foliage more than already-vivid brake lights)
       float l2 = dot(col, lumaW);
