@@ -47,12 +47,13 @@ function heightfieldToNormalCanvas(
       const b = sample(x, y + 1);
       const br = sample(x + 1, y + 1);
 
-      // Sobel gradients
+      // Sobel gradients (CanvasTexture uses flipY = true, so canvas +Y points toward UV -V;
+      // therefore dh/dv = -dy and OpenGL tangent-space normal ny = -dh/dv = +dy!)
       const dx = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
       const dy = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
 
       let nx = -dx;
-      let ny = -dy;
+      let ny = dy;
       let nz = 1.0;
       const invLen = 1.0 / Math.hypot(nx, ny, nz);
       nx *= invLen;
@@ -135,11 +136,18 @@ export interface ProceduralTexturePack {
   barkRoughness: THREE.CanvasTexture;
   // Brushed alloy micro-normal (rims / exhaust / intercooler)
   brushedMetalNormal: THREE.CanvasTexture;
+  // Automotive interior leather PBR set (seats, dashboard, steering wheel)
+  leatherMap: THREE.CanvasTexture;
+  leatherNormal: THREE.CanvasTexture;
+  leatherRoughness: THREE.CanvasTexture;
+  // Illuminated cockpit instrument cluster
+  dashGaugeMap: THREE.CanvasTexture;
   // Decals & particle sprites
   smokeSprite: THREE.CanvasTexture;
   sparkSprite: THREE.CanvasTexture;
   sakuraSprite: THREE.CanvasTexture;
   contactShadow: THREE.CanvasTexture;
+  tireContactPatch: THREE.CanvasTexture;
   underglowTexture: THREE.CanvasTexture;
   licensePlate: THREE.CanvasTexture;
   chevronSign: THREE.CanvasTexture;
@@ -170,9 +178,10 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     return tex;
   };
 
-  // --- 1. ASPHALT ROAD PBR (512x512 seamless + puddles + curbs + paint relief) ---
-  const aspW = 512;
-  const aspH = 512;
+  // --- 1. ASPHALT ROAD PBR (1024x1024 seamless + fine aggregate + puddles + curbs + paint relief) ---
+  // Noise is sampled at 512 grid (bilinear/micro-jittered to 1024) for fast startup + razor-sharp curbs & markings!
+  const aspW = 1024;
+  const aspH = 1024;
   const aspCanvas = document.createElement('canvas');
   aspCanvas.width = aspW;
   aspCanvas.height = aspH;
@@ -184,7 +193,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const aspAO = new Float32Array(aspW * aspH);
 
   const rng = mulberry32(4242);
-  const stride = 2;
+  const stride = 4;
 
   for (let y = 0; y < aspH; y += stride) {
     const v = y / aspH;
@@ -194,22 +203,10 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
       const grain = tileableFbm2D(u, v, 28, 3, 53);
       const grit = tileableFbm2D(u, v, 64, 2, 131);
       const puddle = domainWarpTileable2D(u, v, 3, 0.22, 91);
-      const wetMask = smoothstep(0.55, 0.71, puddle);
+      const wetMask = smoothstep(0.54, 0.70, puddle);
       // Hairline tar-sealed cracks
       const crackNoise = Math.abs(tileableFbm2D(u, v, 6, 3, 229) - 0.5);
-      const crackMask = 1 - smoothstep(0.008, 0.022, crackNoise);
-
-      const microJitter = (rng() - 0.5) * 12;
-      const baseV = 28 + macro * 18 + grain * 18 + grit * 9 + microJitter - wetMask * 14 - crackMask * 14;
-      const rr = Math.max(10, Math.min(88, baseV));
-      const gg = Math.max(11, Math.min(90, baseV + 2));
-      const bb = Math.max(14, Math.min(98, baseV + 6));
-
-      // Wet puddles drop roughness drastically for crisp sky & streetlamp reflections
-      const dryRough = 0.84 - macro * 0.12 + (grain - 0.5) * 0.14 - (grit > 0.72 ? 0.16 : 0);
-      const rVal = Math.max(0.08, Math.min(0.96, dryRough * (1 - wetMask * 0.82) + crackMask * 0.12));
-      const hVal = Math.max(0, Math.min(1, 0.42 + grain * 0.32 + grit * 0.22 + (macro - 0.5) * 0.16 - wetMask * 0.12 - crackMask * 0.38));
-      const aoVal = Math.max(0.45, Math.min(1, 0.94 - crackMask * 0.42 - (1 - grain) * 0.14));
+      const crackMask = 1 - smoothstep(0.007, 0.019, crackNoise);
 
       for (let dy = 0; dy < stride; dy++) {
         for (let dx = 0; dx < stride; dx++) {
@@ -217,103 +214,118 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
           const py = y + dy;
           const pIdx = py * aspW + px;
           const idx = pIdx * 4;
-          aspData[idx] = rr;
-          aspData[idx + 1] = gg;
-          aspData[idx + 2] = bb;
+          // Per-pixel mineral quartz aggregate sparkle & dark bitumen micro-pits
+          const chip = rng();
+          const sparkle = chip > 0.945 ? 18 : chip < 0.08 ? -9 : (chip - 0.5) * 14;
+          const baseV = 27 + macro * 17 + grain * 18 + grit * 9 + sparkle - wetMask * 14 - crackMask * 15;
+          aspData[idx] = Math.max(9, Math.min(96, baseV));
+          aspData[idx + 1] = Math.max(10, Math.min(98, baseV + 2));
+          aspData[idx + 2] = Math.max(13, Math.min(106, baseV + 6));
           aspData[idx + 3] = 255;
-          aspHeight[pIdx] = hVal;
-          aspRough[pIdx] = rVal;
-          aspAO[pIdx] = aoVal;
+
+          const dryRough = 0.84 - macro * 0.12 + (grain - 0.5) * 0.14 - (chip > 0.94 ? 0.24 : 0);
+          aspRough[pIdx] = Math.max(0.07, Math.min(0.96, dryRough * (1 - wetMask * 0.84) + crackMask * 0.12));
+          aspHeight[pIdx] = Math.max(
+            0,
+            Math.min(1, 0.44 + grain * 0.28 + grit * 0.18 + (chip - 0.5) * 0.14 + (macro - 0.5) * 0.12 - wetMask * 0.1 - crackMask * 0.38)
+          );
+          aspAO[pIdx] = Math.max(0.42, Math.min(1, 0.95 - crackMask * 0.45 - (chip < 0.08 ? 0.12 : 0) - (1 - grain) * 0.12));
         }
       }
     }
   }
   actx.putImageData(aspImg, 0, 0);
 
-  // Polished tire-track wear bands (darkened albedo + smoother sheen)
+  // Polished tire-track wear & laid-down drift rubber bands
   const drawTrackBand = (cx: number, width: number, alpha: number) => {
     const g = actx.createLinearGradient(cx - width, 0, cx + width, 0);
-    g.addColorStop(0, 'rgba(8,10,14,0)');
-    g.addColorStop(0.5, `rgba(8,10,14,${alpha})`);
-    g.addColorStop(1, 'rgba(8,10,14,0)');
+    g.addColorStop(0, 'rgba(6,8,12,0)');
+    g.addColorStop(0.5, `rgba(6,8,12,${alpha})`);
+    g.addColorStop(1, 'rgba(6,8,12,0)');
     actx.fillStyle = g;
     actx.fillRect(cx - width, 0, width * 2, aspH);
 
-    for (let x = Math.max(0, Math.floor(cx - width)); x < Math.min(aspW, Math.ceil(cx + width)); x++) {
+    const x0 = Math.max(0, Math.floor(cx - width));
+    const x1 = Math.min(aspW, Math.ceil(cx + width));
+    for (let x = x0; x < x1; x++) {
       const f = 1 - Math.abs(x - cx) / width;
-      const smoothFactor = f * f * 0.42;
+      const smoothFactor = f * f * 0.46;
       for (let y = 0; y < aspH; y++) {
         const pIdx = y * aspW + x;
-        aspRough[pIdx] = Math.max(0.1, aspRough[pIdx] * (1 - smoothFactor));
-        aspHeight[pIdx] = Math.max(0, aspHeight[pIdx] - f * 0.04);
+        aspRough[pIdx] = Math.max(0.09, aspRough[pIdx] * (1 - smoothFactor));
+        aspHeight[pIdx] = Math.max(0, aspHeight[pIdx] - f * 0.035);
       }
     }
   };
-  drawTrackBand(aspW * 0.25, 42, 0.34);
-  drawTrackBand(aspW * 0.37, 36, 0.26);
-  drawTrackBand(aspW * 0.63, 36, 0.26);
-  drawTrackBand(aspW * 0.75, 42, 0.34);
+  drawTrackBand(aspW * 0.25, 84, 0.36);
+  drawTrackBand(aspW * 0.37, 72, 0.28);
+  drawTrackBand(aspW * 0.63, 72, 0.28);
+  drawTrackBand(aspW * 0.75, 84, 0.36);
 
   // Red-white beveled Japanese shoulder curbing
-  const stripeW = 24;
-  for (let y = 0; y < aspH; y += 64) {
-    const isRed = (y / 64) % 2 === 0;
+  const stripeW = 48;
+  for (let y = 0; y < aspH; y += 128) {
+    const isRed = (y / 128) % 2 === 0;
     actx.fillStyle = isRed ? '#b6282e' : '#d8dce2';
-    actx.fillRect(0, y, stripeW, 64);
-    actx.fillRect(aspW - stripeW, y, stripeW, 64);
+    actx.fillRect(0, y, stripeW, 128);
+    actx.fillRect(aspW - stripeW, y, stripeW, 128);
 
-    // Beveled seam height + AO + slight sheen on painted curb blocks
-    for (let dy = 0; dy < 64; dy++) {
+    // Subtle tire scuff marks on curbing
+    actx.fillStyle = 'rgba(18,20,26,0.16)';
+    actx.fillRect(stripeW - 16, y + 18, 12, 54);
+    actx.fillRect(aspW - stripeW + 4, y + 52, 12, 48);
+
+    for (let dy = 0; dy < 128; dy++) {
       const py = y + dy;
-      const joint = dy < 3 || dy > 61 ? 0.3 : 1;
+      const joint = dy < 5 || dy > 123 ? 0.26 : 1;
       for (let dx = 0; dx < stripeW; dx++) {
-        const bevel = Math.min(1, dx / 4, (stripeW - 1 - dx) / 4);
-        const hBump = 0.24 * bevel * joint;
+        const bevel = Math.min(1, dx / 8, (stripeW - 1 - dx) / 8);
+        const hBump = 0.26 * bevel * joint;
         const pL = py * aspW + dx;
         const pR = py * aspW + (aspW - 1 - dx);
-        aspHeight[pL] = Math.min(1, aspHeight[pL] * 0.5 + 0.35 + hBump);
-        aspHeight[pR] = Math.min(1, aspHeight[pR] * 0.5 + 0.35 + hBump);
-        aspRough[pL] = 0.58;
-        aspRough[pR] = 0.58;
-        aspAO[pL] = joint < 1 ? 0.52 : 0.88;
-        aspAO[pR] = joint < 1 ? 0.52 : 0.88;
+        aspHeight[pL] = Math.min(1, aspHeight[pL] * 0.45 + 0.36 + hBump);
+        aspHeight[pR] = Math.min(1, aspHeight[pR] * 0.45 + 0.36 + hBump);
+        aspRough[pL] = 0.56;
+        aspRough[pR] = 0.56;
+        aspAO[pL] = joint < 1 ? 0.48 : 0.9;
+        aspAO[pR] = joint < 1 ? 0.48 : 0.9;
       }
     }
   }
-  actx.fillStyle = 'rgba(18,22,28,0.22)';
+  actx.fillStyle = 'rgba(14,18,24,0.22)';
   actx.fillRect(0, 0, stripeW, aspH);
   actx.fillRect(aspW - stripeW, 0, stripeW, aspH);
 
-  // Raised reflective white shoulder lines + double yellow center line
+  // Raised reflective thermoplastic white shoulder lines + double yellow center line
   const raisePaintRect = (x0: number, y0: number, rw: number, rh: number, color: string, rough: number) => {
     actx.fillStyle = color;
     actx.fillRect(x0, y0, rw, rh);
     for (let y = y0; y < Math.min(aspH, y0 + rh); y++) {
       for (let x = x0; x < Math.min(aspW, x0 + rw); x++) {
         const pIdx = y * aspW + x;
-        aspHeight[pIdx] = Math.min(1, aspHeight[pIdx] + 0.14);
+        aspHeight[pIdx] = Math.min(1, aspHeight[pIdx] + 0.16);
         aspRough[pIdx] = rough;
       }
     }
   };
-  raisePaintRect(stripeW + 8, 0, 7, aspH, 'rgba(235,238,242,0.9)', 0.42);
-  raisePaintRect(aspW - stripeW - 15, 0, 7, aspH, 'rgba(235,238,242,0.9)', 0.42);
-  raisePaintRect(aspW / 2 - 9, 0, 6, aspH, 'rgba(240,178,34,0.94)', 0.4);
-  raisePaintRect(aspW / 2 + 3, 0, 6, aspH, 'rgba(240,178,34,0.94)', 0.4);
+  raisePaintRect(stripeW + 16, 0, 14, aspH, 'rgba(235,238,242,0.92)', 0.38);
+  raisePaintRect(aspW - stripeW - 30, 0, 14, aspH, 'rgba(235,238,242,0.92)', 0.38);
+  raisePaintRect(aspW / 2 - 18, 0, 12, aspH, 'rgba(242,180,34,0.95)', 0.36);
+  raisePaintRect(aspW / 2 + 6, 0, 12, aspH, 'rgba(242,180,34,0.95)', 0.36);
 
-  // Subtle dashed rumble ticks along shoulders
-  for (let y = 0; y < aspH; y += 32) {
-    raisePaintRect(stripeW + 20, y, 4, 14, 'rgba(255,255,255,0.2)', 0.5);
-    raisePaintRect(aspW - stripeW - 24, y, 4, 14, 'rgba(255,255,255,0.2)', 0.5);
+  // Subtle dashed shoulder rumble ribs
+  for (let y = 0; y < aspH; y += 64) {
+    raisePaintRect(stripeW + 40, y, 8, 28, 'rgba(255,255,255,0.22)', 0.48);
+    raisePaintRect(aspW - stripeW - 48, y, 8, 28, 'rgba(255,255,255,0.22)', 0.48);
   }
 
   const asphaltMap = register(aspCanvas, true);
-  const asphaltNormal = register(heightfieldToNormalCanvas(aspHeight, aspW, aspH, 2.4, true), false);
+  const asphaltNormal = register(heightfieldToNormalCanvas(aspHeight, aspW, aspH, 2.5, true), false);
   const asphaltRoughness = register(makeGrayscaleCanvas(aspRough, aspW, aspH), false);
   const asphaltAO = register(makeGrayscaleCanvas(aspAO, aspW, aspH), false, 1, 1, false, 0);
 
-  // --- 2. 2x2 TWILL CARBON FIBER WEAVE PBR (128x128) ---
-  const cfS = 128;
+  // --- 2. 2x2 TWILL CARBON FIBER WEAVE PBR (256x256) ---
+  const cfS = 256;
   const cfCanvas = document.createElement('canvas');
   cfCanvas.width = cfS;
   cfCanvas.height = cfS;
@@ -321,16 +333,16 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const cfHeight = new Float32Array(cfS * cfS);
   const cfRough = new Float32Array(cfS * cfS);
 
-  const cell = 8;
+  const cell = 16;
   for (let y = 0; y < cfS; y += cell) {
     for (let x = 0; x < cfS; x += cell) {
       const diag = (x / cell + y / cell) % 2 === 0;
       const grad = diag
         ? cfCtx.createLinearGradient(x, y, x + cell, y + cell)
         : cfCtx.createLinearGradient(x + cell, y, x, y + cell);
-      grad.addColorStop(0, diag ? '#2c313b' : '#14171d');
-      grad.addColorStop(0.5, diag ? '#485060' : '#262c38');
-      grad.addColorStop(1, '#0e1015');
+      grad.addColorStop(0, diag ? '#313742' : '#14171d');
+      grad.addColorStop(0.5, diag ? '#505969' : '#282f3c');
+      grad.addColorStop(1, '#0d0f14');
       cfCtx.fillStyle = grad;
       cfCtx.fillRect(x, y, cell, cell);
 
@@ -338,21 +350,24 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
         for (let dx = 0; dx < cell; dx++) {
           const u = dx / cell;
           const v = dy / cell;
-          const arc = diag ? Math.sin(u * Math.PI) * (0.65 + 0.35 * Math.sin(v * Math.PI)) : Math.sin(v * Math.PI) * (0.5 + 0.25 * Math.sin(u * Math.PI));
+          const strands = Math.sin((diag ? v : u) * Math.PI * 6) * 0.08;
+          const arc = diag
+            ? Math.sin(u * Math.PI) * (0.65 + 0.35 * Math.sin(v * Math.PI))
+            : Math.sin(v * Math.PI) * (0.5 + 0.25 * Math.sin(u * Math.PI));
           const pIdx = (y + dy) * cfS + (x + dx);
-          cfHeight[pIdx] = diag ? 0.35 + arc * 0.65 : 0.15 + arc * 0.45;
-          // Fiber tops catch sharper sheen than dark epoxy resin valleys
-          cfRough[pIdx] = diag ? 0.24 + (1 - arc) * 0.22 : 0.34 + (1 - arc) * 0.2;
+          cfHeight[pIdx] = Math.max(0, Math.min(1, (diag ? 0.35 + arc * 0.65 : 0.15 + arc * 0.45) + strands));
+          // Woven fiber ridges catch sharper sheen than recessed epoxy valleys
+          cfRough[pIdx] = diag ? 0.2 + (1 - arc) * 0.22 : 0.32 + (1 - arc) * 0.2;
         }
       }
     }
   }
-  const carbonMap = register(cfCanvas, true, 4, 4);
-  const carbonNormal = register(heightfieldToNormalCanvas(cfHeight, cfS, cfS, 2.8, true), false, 4, 4);
-  const carbonRoughness = register(makeGrayscaleCanvas(cfRough, cfS, cfS), false, 4, 4);
+  const carbonMap = register(cfCanvas, true, 5, 5);
+  const carbonNormal = register(heightfieldToNormalCanvas(cfHeight, cfS, cfS, 2.8, true), false, 5, 5);
+  const carbonRoughness = register(makeGrayscaleCanvas(cfRough, cfS, cfS), false, 5, 5);
 
-  // --- 3. TIRE TREAD PBR (256x256) ---
-  const trS = 256;
+  // --- 3. TIRE TREAD PBR (512x512 — U runs circumferentially around CylinderGeometry!) ---
+  const trS = 512;
   const trCanvas = document.createElement('canvas');
   trCanvas.width = trS;
   trCanvas.height = trS;
@@ -362,53 +377,69 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   trHeightCanvas.height = trS;
   const trhCtx = trHeightCanvas.getContext('2d')!;
 
-  trCtx.fillStyle = '#1d1f24';
+  trCtx.fillStyle = '#1b1d22';
   trCtx.fillRect(0, 0, trS, trS);
-  trhCtx.fillStyle = '#d4d4d4';
+  trhCtx.fillStyle = '#dadada';
   trhCtx.fillRect(0, 0, trS, trS);
 
-  trCtx.fillStyle = '#0c0d10';
-  trhCtx.fillStyle = '#1c1c1c';
-  for (const gx of [46, 98, 158, 210]) {
-    trCtx.fillRect(gx, 0, 9, trS);
-    trhCtx.fillRect(gx, 0, 9, trS);
+  // Circumferential drainage channels run horizontally along X (U wraps around wheel!)
+  trCtx.fillStyle = '#090a0d';
+  trhCtx.fillStyle = '#181818';
+  for (const gy of [96, 198, 304, 406]) {
+    trCtx.fillRect(0, gy, trS, 16);
+    trhCtx.fillRect(0, gy, trS, 16);
   }
-  trCtx.strokeStyle = '#0a0b0e';
-  trCtx.lineWidth = 4.5;
-  trhCtx.strokeStyle = '#202020';
-  trhCtx.lineWidth = 5;
-  for (let y = -32; y < 288; y += 22) {
+  // Directional V-shaped semi-slick sipes wrapping seamlessly along X
+  trCtx.strokeStyle = '#08090c';
+  trCtx.lineWidth = 8;
+  trhCtx.strokeStyle = '#1e1e1e';
+  trhCtx.lineWidth = 9;
+  for (let x = -64; x < trS + 64; x += 42) {
     trCtx.beginPath();
-    trCtx.moveTo(0, y);
-    trCtx.lineTo(128, y + 18);
-    trCtx.lineTo(256, y);
+    trCtx.moveTo(x, 0);
+    trCtx.lineTo(x + 36, trS * 0.5);
+    trCtx.lineTo(x, trS);
     trCtx.stroke();
 
     trhCtx.beginPath();
-    trhCtx.moveTo(0, y);
-    trhCtx.lineTo(128, y + 18);
-    trhCtx.lineTo(256, y);
+    trhCtx.moveTo(x, 0);
+    trhCtx.lineTo(x + 36, trS * 0.5);
+    trhCtx.lineTo(x, trS);
     trhCtx.stroke();
   }
+  // Subtle sidewall shoulder wear darkening near V=0 and V=1 edges
+  const swGradTop = trCtx.createLinearGradient(0, 0, 0, 74);
+  swGradTop.addColorStop(0, 'rgba(5,6,8,0.65)');
+  swGradTop.addColorStop(1, 'rgba(5,6,8,0)');
+  trCtx.fillStyle = swGradTop;
+  trCtx.fillRect(0, 0, trS, 74);
+  const swGradBot = trCtx.createLinearGradient(0, trS, 0, trS - 74);
+  swGradBot.addColorStop(0, 'rgba(5,6,8,0.65)');
+  swGradBot.addColorStop(1, 'rgba(5,6,8,0)');
+  trCtx.fillStyle = swGradBot;
+  trCtx.fillRect(0, trS - 74, trS, 74);
+
   const trhImg = trhCtx.getImageData(0, 0, trS, trS).data;
   const trHeight = new Float32Array(trS * trS);
   const trRough = new Float32Array(trS * trS);
+  const trRng = mulberry32(7731);
   for (let y = 0; y < trS; y++) {
     for (let x = 0; x < trS; x++) {
       const i = y * trS + x;
       const hVal = trhImg[i * 4] / 255;
-      const rubberGrain = tileableFbm2D(x / trS, y / trS, 24, 2, 193);
-      trHeight[i] = Math.max(0, Math.min(1, hVal * 0.85 + rubberGrain * 0.15));
-      // Raised tread blocks slightly scuffed; deep channels stay super matte
-      trRough[i] = hVal > 0.5 ? 0.78 + rubberGrain * 0.14 : 0.96;
+      const grain = (trRng() - 0.5) * 0.16;
+      trHeight[i] = Math.max(0, Math.min(1, hVal * 0.88 + 0.06 + grain));
+      // Raised tread blocks slightly scuffed vulcanized rubber; deep channels stay ultra-matte
+      trRough[i] = hVal > 0.5 ? Math.max(0.68, Math.min(0.92, 0.78 + grain * 0.5)) : 0.96;
     }
   }
-  const tireTreadMap = register(trCanvas, true, 1, 3);
-  const tireTreadNormal = register(heightfieldToNormalCanvas(trHeight, trS, trS, 3.2, true), false, 1, 3);
-  const tireTreadRoughness = register(makeGrayscaleCanvas(trRough, trS, trS), false, 1, 3);
+  const tireTreadMap = register(trCanvas, true, 3, 1);
+  const tireTreadNormal = register(heightfieldToNormalCanvas(trHeight, trS, trS, 3.0, true), false, 3, 1);
+  const tireTreadRoughness = register(makeGrayscaleCanvas(trRough, trS, trS), false, 3, 1);
 
-  // --- 4. BRAKE DISC PBR (cross-drilled brushed steel rotor) ---
-  const bdS = 256;
+  // --- 4. BRAKE DISC PBR (512x512 cross-drilled + slotted + heat-blued steel rotor) ---
+  const bdS = 512;
+  const bdHalf = bdS / 2;
   const bdCanvas = document.createElement('canvas');
   bdCanvas.width = bdS;
   bdCanvas.height = bdS;
@@ -417,59 +448,90 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const bdRough = new Float32Array(bdS * bdS);
   const bdMetal = new Float32Array(bdS * bdS);
 
-  bdCtx.fillStyle = '#22262e';
+  bdCtx.fillStyle = '#1b1f27';
   bdCtx.fillRect(0, 0, bdS, bdS);
-  const bdGrad = bdCtx.createRadialGradient(128, 128, 36, 128, 128, 122);
-  bdGrad.addColorStop(0, '#3a3f48');
-  bdGrad.addColorStop(0.35, '#8c94a0');
-  bdGrad.addColorStop(0.85, '#c2cad6');
-  bdGrad.addColorStop(1, '#585f6a');
+  const bdGrad = bdCtx.createRadialGradient(bdHalf, bdHalf, 70, bdHalf, bdHalf, 244);
+  bdGrad.addColorStop(0, '#323740');
+  bdGrad.addColorStop(0.32, '#7d8594');
+  bdGrad.addColorStop(0.66, '#cbd2de');
+  bdGrad.addColorStop(0.88, '#b6bfd0');
+  bdGrad.addColorStop(0.95, '#687182'); // subtle heat-treated outer edge
+  bdGrad.addColorStop(1, '#3a404c');
   bdCtx.fillStyle = bdGrad;
   bdCtx.beginPath();
-  bdCtx.arc(128, 128, 120, 0, Math.PI * 2);
+  bdCtx.arc(bdHalf, bdHalf, 240, 0, Math.PI * 2);
   bdCtx.fill();
 
-  // Concentric lathe brush grooves in albedo/height/roughness/metalness
+  // Concentric lathe brush grooves + subtle heat-temper tinting
   for (let y = 0; y < bdS; y++) {
     for (let x = 0; x < bdS; x++) {
-      const dx = x - 128;
-      const dy = y - 128;
+      const dx = x - bdHalf;
+      const dy = y - bdHalf;
       const r = Math.hypot(dx, dy);
       const i = y * bdS + x;
-      const ring = 0.5 + 0.5 * Math.sin(r * 2.15) * Math.cos(r * 0.43);
-      if (r > 42 && r < 119) {
-        bdHeight[i] = 0.65 + ring * 0.2;
-        bdRough[i] = 0.18 + ring * 0.16;
-        bdMetal[i] = 0.96;
+      const ring = 0.5 + 0.5 * Math.sin(r * 1.45) * Math.cos(r * 0.27);
+      if (r > 88 && r < 236) {
+        bdHeight[i] = 0.64 + ring * 0.22;
+        bdRough[i] = 0.16 + ring * 0.15;
+        bdMetal[i] = 0.97;
       } else {
-        bdHeight[i] = 0.42;
-        bdRough[i] = 0.55;
-        bdMetal[i] = 0.58;
+        bdHeight[i] = 0.4;
+        bdRough[i] = 0.52;
+        bdMetal[i] = 0.62;
       }
     }
   }
-  // Cross-drilled ventilation holes & slots
-  bdCtx.fillStyle = '#15181e';
+  // Curved radial cooling slots
+  bdCtx.strokeStyle = '#181c22';
+  bdCtx.lineWidth = 5;
+  for (let a = 0; a < 8; a++) {
+    const ang = (a / 8) * Math.PI * 2;
+    const x0 = bdHalf + Math.cos(ang) * 116;
+    const y0 = bdHalf + Math.sin(ang) * 116;
+    const x1 = bdHalf + Math.cos(ang + 0.18) * 218;
+    const y1 = bdHalf + Math.sin(ang + 0.18) * 218;
+    bdCtx.beginPath();
+    bdCtx.moveTo(x0, y0);
+    bdCtx.lineTo(x1, y1);
+    bdCtx.stroke();
+    for (let s = 0; s <= 32; s++) {
+      const t = s / 32;
+      const sx = Math.round(x0 + (x1 - x0) * t);
+      const sy = Math.round(y0 + (y1 - y0) * t);
+      for (let oy = -2; oy <= 2; oy++) {
+        for (let ox = -2; ox <= 2; ox++) {
+          const px = Math.max(0, Math.min(bdS - 1, sx + ox));
+          const py = Math.max(0, Math.min(bdS - 1, sy + oy));
+          const idx = py * bdS + px;
+          bdHeight[idx] = 0.12;
+          bdRough[idx] = 0.88;
+          bdMetal[idx] = 0.18;
+        }
+      }
+    }
+  }
+  // Cross-drilled ventilation holes
+  bdCtx.fillStyle = '#12151a';
   for (let a = 0; a < 12; a++) {
-    const ang = (a / 12) * Math.PI * 2;
-    for (const r of [66, 84, 102]) {
-      const hx = 128 + Math.cos(ang + r * 0.008) * r;
-      const hy = 128 + Math.sin(ang + r * 0.008) * r;
+    const ang = (a / 12) * Math.PI * 2 + 0.12;
+    for (const r of [130, 168, 206]) {
+      const hx = bdHalf + Math.cos(ang + r * 0.004) * r;
+      const hy = bdHalf + Math.sin(ang + r * 0.004) * r;
       bdCtx.beginPath();
-      bdCtx.arc(hx, hy, 3.6, 0, Math.PI * 2);
+      bdCtx.arc(hx, hy, 6.8, 0, Math.PI * 2);
       bdCtx.fill();
 
       const ihx = Math.round(hx);
       const ihy = Math.round(hy);
-      for (let oy = -4; oy <= 4; oy++) {
-        for (let ox = -4; ox <= 4; ox++) {
-          if (ox * ox + oy * oy <= 14) {
+      for (let oy = -7; oy <= 7; oy++) {
+        for (let ox = -7; ox <= 7; ox++) {
+          if (ox * ox + oy * oy <= 45) {
             const px = Math.max(0, Math.min(bdS - 1, ihx + ox));
             const py = Math.max(0, Math.min(bdS - 1, ihy + oy));
             const idx = py * bdS + px;
-            bdHeight[idx] = 0.05;
-            bdRough[idx] = 0.92;
-            bdMetal[idx] = 0.1;
+            bdHeight[idx] = 0.04;
+            bdRough[idx] = 0.94;
+            bdMetal[idx] = 0.08;
           }
         }
       }
@@ -716,7 +778,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
 
   for (let y = 0; y < twH; y += 2) {
     for (let x = 0; x < twW; x += 2) {
-      const n = tileableFbm2D(x / 64, y / 512, 8, 3, 911);
+      const n = tileableFbm2D(x / twW, y / twH, 8, 3, 911);
       const r = Math.max(95, Math.min(220, 168 + (n - 0.5) * 72));
       const g = Math.max(12, Math.min(72, 34 + (n - 0.5) * 28));
       const b = Math.max(10, Math.min(54, 24 + (n - 0.5) * 20));
@@ -742,7 +804,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const toriiWoodNormal = register(heightfieldToNormalCanvas(twHeight, twW, twH, 2.2, true), false, 1, 2);
   const toriiWoodRoughness = register(makeGrayscaleCanvas(twRough, twW, twH), false, 1, 2);
 
-  // --- 10. SUGI CEDAR BARK PBR (128x256) ---
+  // --- 10. SUGI CEDAR BARK PBR (128x256 seamless) ---
   const bkW = 128;
   const bkH = 256;
   const bkCanvas = document.createElement('canvas');
@@ -755,7 +817,7 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
 
   for (let y = 0; y < bkH; y += 2) {
     for (let x = 0; x < bkW; x += 2) {
-      const furrow = tileableFbm2D(x / bkW, y / 1024, 12, 4, 977);
+      const furrow = tileableFbm2D(x / bkW, y / bkH, 10, 4, 977);
       const v = Math.max(20, Math.min(112, 32 + furrow * 64));
       for (let dy = 0; dy < 2; dy++) {
         for (let dx = 0; dx < 2; dx++) {
@@ -787,6 +849,70 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     }
   }
   const brushedMetalNormal = register(heightfieldToNormalCanvas(bmHeight, bmS, bmS, 1.5, true), false, 2, 2);
+
+  // --- 11B. AUTOMOTIVE PERFORATED LEATHER PBR (seats, dash, steering wheel) ---
+  const ltS = 256;
+  const ltCanvas = document.createElement('canvas');
+  ltCanvas.width = ltS;
+  ltCanvas.height = ltS;
+  const ltCtx = ltCanvas.getContext('2d')!;
+  const ltImg = ltCtx.createImageData(ltS, ltS);
+  const ltHeight = new Float32Array(ltS * ltS);
+  const ltRough = new Float32Array(ltS * ltS);
+  const ltRng = mulberry32(5519);
+  for (let y = 0; y < ltS; y++) {
+    for (let x = 0; x < ltS; x++) {
+      const i = y * ltS + x;
+      const cellX = ((x % 8) - 4) / 4;
+      const cellY = ((y % 8) - 4) / 4;
+      const d = Math.hypot(cellX, cellY);
+      const grain = 0.5 + 0.5 * Math.sin(x * 0.72 + Math.sin(y * 0.41) * 1.6) * Math.cos(y * 0.68);
+      const pore = d < 0.28 ? 0.18 : 1.0;
+      const v = Math.max(16, Math.min(48, (24 + grain * 14 + (ltRng() - 0.5) * 4) * (pore < 1 ? 0.55 : 1)));
+      ltImg.data[i * 4] = v + 2;
+      ltImg.data[i * 4 + 1] = v;
+      ltImg.data[i * 4 + 2] = v + 2;
+      ltImg.data[i * 4 + 3] = 255;
+      ltHeight[i] = Math.max(0, Math.min(1, (0.45 + grain * 0.4) * pore));
+      ltRough[i] = pore < 1 ? 0.88 : 0.48 + (1 - grain) * 0.18;
+    }
+  }
+  ltCtx.putImageData(ltImg, 0, 0);
+  const leatherMap = register(ltCanvas, true, 3, 3);
+  const leatherNormal = register(heightfieldToNormalCanvas(ltHeight, ltS, ltS, 1.8, true), false, 3, 3);
+  const leatherRoughness = register(makeGrayscaleCanvas(ltRough, ltS, ltS), false, 3, 3);
+
+  // --- 11C. ILLUMINATED COCKPIT INSTRUMENT CLUSTER (256x128) ---
+  const dgCanvas = document.createElement('canvas');
+  dgCanvas.width = 256;
+  dgCanvas.height = 128;
+  const dgCtx = dgCanvas.getContext('2d')!;
+  dgCtx.fillStyle = '#07090d';
+  dgCtx.fillRect(0, 0, 256, 128);
+  for (const [cx, r, accent] of [
+    [68, 42, '#f59e0b'],
+    [146, 46, '#38bdf8'],
+    [214, 28, '#ef4444'],
+  ] as [number, number, string][]) {
+    dgCtx.strokeStyle = 'rgba(226,232,240,0.45)';
+    dgCtx.lineWidth = 3;
+    dgCtx.beginPath();
+    dgCtx.arc(cx, 66, r, Math.PI * 0.72, Math.PI * 2.28);
+    dgCtx.stroke();
+    dgCtx.strokeStyle = accent;
+    dgCtx.lineWidth = 4;
+    dgCtx.beginPath();
+    dgCtx.arc(cx, 66, r - 6, Math.PI * 1.65, Math.PI * 2.22);
+    dgCtx.stroke();
+    // Glowing needle
+    dgCtx.strokeStyle = '#ff3b30';
+    dgCtx.lineWidth = 3;
+    dgCtx.beginPath();
+    dgCtx.moveTo(cx, 66);
+    dgCtx.lineTo(cx + Math.cos(Math.PI * 1.25) * (r - 10), 66 + Math.sin(Math.PI * 1.25) * (r - 10));
+    dgCtx.stroke();
+  }
+  const dashGaugeMap = register(dgCanvas, true, 1, 1, true);
 
   // --- 12. BILLOWING SMOKE PUFF SPRITE ---
   const smCanvas = document.createElement('canvas');
@@ -858,6 +984,19 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   csCtx.fillStyle = csg;
   csCtx.fillRect(0, 0, 256, 256);
   const contactShadow = register(csCanvas, true, 1, 1, true);
+
+  // --- 15B. CRISP PER-TIRE GROUND CONTACT AO PATCH ---
+  const tpCanvas = document.createElement('canvas');
+  tpCanvas.width = 128;
+  tpCanvas.height = 128;
+  const tpCtx = tpCanvas.getContext('2d')!;
+  const tpg = tpCtx.createRadialGradient(64, 64, 8, 64, 64, 60);
+  tpg.addColorStop(0, 'rgba(0,0,0,0.94)');
+  tpg.addColorStop(0.55, 'rgba(0,0,0,0.58)');
+  tpg.addColorStop(1, 'rgba(0,0,0,0)');
+  tpCtx.fillStyle = tpg;
+  tpCtx.fillRect(0, 0, 128, 128);
+  const tireContactPatch = register(tpCanvas, true, 1, 1, true);
 
   // --- 16. UNDERGLOW GLOW TEXTURE ---
   const ugCanvas = document.createElement('canvas');
@@ -954,10 +1093,15 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     barkNormal,
     barkRoughness,
     brushedMetalNormal,
+    leatherMap,
+    leatherNormal,
+    leatherRoughness,
+    dashGaugeMap,
     smokeSprite,
     sparkSprite,
     sakuraSprite,
     contactShadow,
+    tireContactPatch,
     underglowTexture,
     licensePlate,
     chevronSign,

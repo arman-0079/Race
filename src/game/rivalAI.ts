@@ -24,6 +24,7 @@ export class RivalAI {
   public score = 0;
 
   private track: TougeTrack;
+  private isSoftwareGl: boolean;
   private sampleFloat = 0;
   private laneOffset = 2.6;
   private targetLane = 2.6;
@@ -54,6 +55,7 @@ export class RivalAI {
     isSoftwareGl: boolean
   ) {
     this.track = track;
+    this.isSoftwareGl = isSoftwareGl;
 
     const rivalTuning: TuningConfig = {
       ...DEFAULT_TUNING,
@@ -75,11 +77,16 @@ export class RivalAI {
 
     this.rig = createCarModel(rivalCarId, textures, rivalTuning, maxAnisotropy, isSoftwareGl);
     this.rig.root.visible = false;
+    this.rig.headlightSpotL.visible = false;
+    this.rig.headlightSpotR.visible = false;
   }
 
   public setActive(active: boolean) {
     this.active = active;
     this.rig.root.visible = active;
+    const enableSpots = active && !this.isSoftwareGl;
+    this.rig.headlightSpotL.visible = enableSpots;
+    this.rig.headlightSpotR.visible = enableSpots;
   }
 
   public reset(playerStartIndex: number) {

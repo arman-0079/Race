@@ -123,7 +123,7 @@ export class PlanarReflector {
 
         // Schlick Fresnel reflection curve
         float ndotv = clamp(dot(N, V), 0.0, 1.0);
-        float fresnel = mix(0.08, 0.92, pow(1.0 - ndotv, 3.6));
+        float fresnel = mix(0.08, 0.92, pow(max(0.0001, 1.0 - ndotv), 3.6));
 
         vec3 reflCol;
         if (uHasReflection > 0.5 && vReflectUv.w > 0.0001) {
@@ -133,12 +133,12 @@ export class PlanarReflector {
         } else {
           vec3 R = reflect(-V, N);
           float h = clamp(R.y, 0.0, 1.0);
-          reflCol = mix(uSkyHorizon, uSkyTop, pow(h, 0.58));
+          reflCol = mix(uSkyHorizon, uSkyTop, pow(max(0.0001, h), 0.58));
         }
 
         // Crisp sun/moon sparkle across lake ripples
         vec3 H = normalize(normalize(uSunDir) + V);
-        float spec = pow(max(dot(N, H), 0.0), 180.0) * 1.6;
+        float spec = pow(max(0.0001, dot(N, H)), 180.0) * 1.6;
 
         vec3 col = mix(uWaterColor, reflCol, fresnel) + uSunColor * spec;
 
@@ -147,8 +147,10 @@ export class PlanarReflector {
         col = mix(col, uFogColor, clamp(fogFactor, 0.0, 1.0));
 
         gl_FragColor = vec4(col, 1.0);
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
+        #ifndef LINEAR_OUTPUT
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        #endif
       }
     `;
 
@@ -183,7 +185,7 @@ export class PlanarReflector {
         float dist = length(toCam);
         vec3 V = toCam / max(dist, 0.0001);
         float ndotv = clamp(V.y, 0.0, 1.0);
-        float fresnel = mix(0.22, 0.9, pow(1.0 - ndotv, 2.6));
+        float fresnel = mix(0.22, 0.9, pow(max(0.0001, 1.0 - ndotv), 2.6));
 
         // Very subtle micro-ripple shimmer inside standing rainwater
         float micro = prNoise(wp * 2.2 + vec2(uTime * 0.25, -uTime * 0.18));
@@ -196,7 +198,7 @@ export class PlanarReflector {
         } else {
           vec3 R = reflect(-V, vec3(0.0, 1.0, 0.0));
           float h = clamp(R.y, 0.0, 1.0);
-          reflCol = mix(uSkyHorizon, uSkyTop, pow(h, 0.6));
+          reflCol = mix(uSkyHorizon, uSkyTop, pow(max(0.0001, h), 0.6));
         }
 
         // Preserve dark road contrast while letting brake lights, underglow, Torii & car reflect richly
@@ -204,8 +206,10 @@ export class PlanarReflector {
         if (alpha < 0.015) discard;
 
         gl_FragColor = vec4(reflCol * 0.94, clamp(alpha, 0.0, 0.62));
-        #include <tonemapping_fragment>
-        #include <colorspace_fragment>
+        #ifndef LINEAR_OUTPUT
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        #endif
       }
     `;
 
@@ -239,6 +243,19 @@ export class PlanarReflector {
     this.mesh.receiveShadow = false;
     this.mesh.castShadow = false;
     this.mesh.renderOrder = this.mode === 'puddle' ? 2 : 0;
+  }
+
+  public setLinearOutput(isLinear: boolean) {
+    const hasDefine = Boolean(this.material.defines && this.material.defines.LINEAR_OUTPUT);
+    if (isLinear && !hasDefine) {
+      this.material.defines = { ...(this.material.defines ?? {}), LINEAR_OUTPUT: 1 };
+      this.material.needsUpdate = true;
+    } else if (!isLinear && hasDefine) {
+      const next = { ...(this.material.defines ?? {}) };
+      delete next.LINEAR_OUTPUT;
+      this.material.defines = next;
+      this.material.needsUpdate = true;
+    }
   }
 
   public setAtmosphere(params: {
@@ -335,13 +352,18 @@ export class PlanarReflector {
     this.q.z = -1.0;
     this.q.w = (1.0 + proj.elements[10]) / proj.elements[14];
 
-    this.clipPlane.multiplyScalar(2.0 / this.clipPlane.dot(this.q));
+    const denom = this.clipPlane.dot(this.q);
+    if (Math.abs(denom) < 1e-4 || !Number.isFinite(denom)) {
+      this.material.uniforms.uHasReflection.value = 0;
+      return;
+    }
+    this.clipPlane.multiplyScalar(2.0 / denom);
     proj.elements[2] = this.clipPlane.x;
     proj.elements[6] = this.clipPlane.y;
     proj.elements[10] = this.clipPlane.z + 1.0 - this.clipBias;
     proj.elements[14] = this.clipPlane.w;
 
-    // Save & swap renderer state cleanly with zero recursion
+    // Save & swap renderer state cleanly with guaranteed restoration on any error
     const savedTarget = renderer.getRenderTarget();
     const savedXr = renderer.xr.enabled;
     const savedShadowAuto = renderer.shadowMap.autoUpdate;
@@ -352,19 +374,27 @@ export class PlanarReflector {
       hideList[i].visible = false;
     }
 
-    renderer.xr.enabled = false;
-    renderer.shadowMap.autoUpdate = false;
-    renderer.setRenderTarget(this.renderTarget);
-    renderer.state.buffers.depth.setMask(true);
-    if (!renderer.autoClear) renderer.clear();
-    renderer.render(scene, vc);
-
-    renderer.xr.enabled = savedXr;
-    renderer.shadowMap.autoUpdate = savedShadowAuto;
-    renderer.setRenderTarget(savedTarget);
-
-    for (let i = 0; i < hideList.length; i++) {
-      hideList[i].visible = prevVis[i];
+    try {
+      renderer.xr.enabled = false;
+      renderer.shadowMap.autoUpdate = false;
+      renderer.setRenderTarget(this.renderTarget);
+      const gl = renderer.getContext();
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        this.material.uniforms.uHasReflection.value = 0;
+        return;
+      }
+      renderer.state.buffers.depth.setMask(true);
+      if (!renderer.autoClear) renderer.clear();
+      renderer.render(scene, vc);
+    } catch {
+      this.material.uniforms.uHasReflection.value = 0;
+    } finally {
+      renderer.xr.enabled = savedXr;
+      renderer.shadowMap.autoUpdate = savedShadowAuto;
+      renderer.setRenderTarget(savedTarget);
+      for (let i = 0; i < hideList.length; i++) {
+        hideList[i].visible = prevVis[i];
+      }
     }
   }
 

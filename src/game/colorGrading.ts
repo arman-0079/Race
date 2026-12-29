@@ -105,14 +105,14 @@ const ColorGradingShader = {
       float b = texture2D(tDiffuse, vUv + centered * ca).b;
       vec3 col = max(vec3(0.0), vec3(r, g, b));
 
-      // Linear 3-way ASC-CDL-inspired Lift / Gamma / Gain
+      // Linear 3-way ASC-CDL-inspired Lift / Gamma / Gain (safe non-zero pow bases for WebGL2/ANGLE)
       vec3 lumaW = vec3(0.2126, 0.7152, 0.0722);
       float luma = dot(col, lumaW);
-      float shadowW = pow(max(0.0, 1.0 - luma), 1.6);
+      float shadowW = pow(max(0.0001, 1.0 - luma), 1.6);
       float highW = smoothstep(0.25, 1.15, luma);
 
       col += uLift * shadowW;
-      col = max(vec3(0.0), col);
+      col = max(vec3(0.0001), col);
       col = mix(col, pow(col, 1.0 / max(vec3(0.25), uGamma)), smoothstep(0.0, 0.9, luma));
       col *= mix(vec3(1.0), uGain, highW);
 
@@ -139,7 +139,7 @@ const ColorGradingShader = {
       float grain = (cgHash(vUv * vec2(1280.0, 720.0) + fract(uTime * 17.3)) - 0.5) * uGrain;
       col += grain * (0.45 + 0.55 * (1.0 - smoothstep(0.0, 0.85, l2)));
 
-      gl_FragColor = vec4(max(vec3(0.0), col), 1.0);
+      gl_FragColor = vec4(clamp(col, vec3(0.0), vec3(8.0)), 1.0);
     }
   `,
 };

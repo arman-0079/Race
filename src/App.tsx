@@ -129,15 +129,16 @@ export default function App() {
     const el = mountRef.current;
     if (!el) return;
 
+    const initialTuning = loadSavedTuning();
     const engine = new GameEngine(
       el,
       (snapshot) => {
         setHud(snapshot);
       },
       'rx7',
-      () => setContextLost(true)
+      () => setContextLost(true),
+      initialTuning
     );
-    engine.updateTuning(loadSavedTuning());
     engineRef.current = engine;
 
     return () => {

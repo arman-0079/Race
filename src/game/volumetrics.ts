@@ -69,16 +69,16 @@ function createBeamMaterial(colorHex: number, initialIntensity: number, fresnelP
       void main() {
         // vUv.y = 1.0 at apex/fixture, 0.0 at wide dissipating end
         float along = clamp(vUv.y, 0.0, 1.0);
-        float lengthFade = pow(along, 1.85) * smoothstep(0.0, 0.16, along) * smoothstep(1.0, 0.9, along);
+        float lengthFade = pow(max(0.0001, along), 1.85) * smoothstep(0.0, 0.16, along) * smoothstep(1.0, 0.9, along);
 
-        vec3 V = normalize(vViewPos);
-        vec3 N = normalize(vNormalView);
-        float edge = pow(abs(dot(N, V)), uFresnelPow);
+        vec3 V = vViewPos / max(length(vViewPos), 0.0001);
+        vec3 N = vNormalView / max(length(vNormalView), 0.0001);
+        float edge = pow(max(0.0001, abs(dot(N, V))), uFresnelPow);
 
         float mist = 0.78 + 0.34 * vlNoise(vec2(vUv.x * 5.0 + uTime * 0.09, vUv.y * 4.0 - uTime * 0.14));
         float alpha = lengthFade * edge * mist * uIntensity;
         if (alpha < 0.004) discard;
-        gl_FragColor = vec4(uColor * alpha, alpha);
+        gl_FragColor = vec4(clamp(uColor * alpha, vec3(0.0), vec3(4.0)), clamp(alpha, 0.0, 1.0));
       }
     `,
     transparent: true,
@@ -270,12 +270,12 @@ export function createAtmosphericGodRays(): AtmosphericGodRays {
       void main() {
         // Soft tapered fan radiating from top-center downward toward horizon
         float x = abs(vUv.x - 0.5) * 2.0;
-        float horiz = pow(max(0.0, 1.0 - x), 1.85);
+        float horiz = pow(max(0.0001, 1.0 - x), 1.85);
         float vert = smoothstep(0.0, 0.25, vUv.y) * smoothstep(1.0, 0.45, vUv.y);
         float streak = 0.55 + 0.65 * vlNoise(vec2(vUv.x * 11.0 + uTime * 0.03, vUv.y * 1.4));
         float alpha = horiz * vert * streak * uIntensity;
         if (alpha < 0.004) discard;
-        gl_FragColor = vec4(uColor * alpha, alpha);
+        gl_FragColor = vec4(clamp(uColor * alpha, vec3(0.0), vec3(4.0)), clamp(alpha, 0.0, 1.0));
       }
     `,
     transparent: true,

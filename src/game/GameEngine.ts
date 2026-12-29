@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -116,13 +115,133 @@ function createSkyDome(topColor: number, horizonColor: number): { mesh: THREE.Me
       varying vec3 vWorldPos;
       void main() {
         float h = clamp(normalize(vWorldPos).y, 0.0, 1.0);
-        vec3 col = mix(uHorizon, uTop, pow(h, 0.58));
+        vec3 col = mix(uHorizon, uTop, pow(max(0.0001, h), 0.58));
         gl_FragColor = vec4(col, 1.0);
       }
     `,
   });
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(980, 24, 16), mat);
   return { mesh, uniforms };
+}
+
+/**
+ * Procedural outdoor Japanese mountain HDR environment scene baked into PMREM per TimeOfDay.
+ * Gives car clearcoat, glass, chrome and wet tarmac natural sky/horizon/sodium-lamp bounce reflections.
+ */
+function createSkyEnvironmentScene(atm: AtmospherePreset): THREE.Scene {
+  const envScene = new THREE.Scene();
+
+  // Sky dome gradient matching active time of day
+  const domeMat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    depthWrite: false,
+    uniforms: {
+      uTop: { value: new THREE.Color(atm.skyTop) },
+      uHorizon: { value: new THREE.Color(atm.skyHorizon) },
+      uGround: { value: new THREE.Color(atm.hemiGround).multiplyScalar(0.85) },
+    },
+    vertexShader: `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uTop;
+      uniform vec3 uHorizon;
+      uniform vec3 uGround;
+      varying vec3 vDir;
+      void main() {
+        float y = vDir.y;
+        vec3 col = y >= 0.0
+          ? mix(uHorizon * 1.15, uTop * 1.1, pow(max(0.0001, clamp(y, 0.0, 1.0)), 0.55))
+          : mix(uHorizon * 0.55, uGround, pow(max(0.0001, clamp(-y, 0.0, 1.0)), 0.45));
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+  envScene.add(new THREE.Mesh(new THREE.SphereGeometry(40, 24, 16), domeMat));
+
+  // Crisp studio-like sky highlight strips (simulate bright cloud deck + passing highway sodium lamps)
+  const softboxGeo = new THREE.PlaneGeometry(18, 4);
+  const topBoost = atm.nightFactor > 0.8 ? 1.8 : 3.2;
+  const overheadMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(atm.skyHorizon).lerp(new THREE.Color(0xffffff), 0.55).multiplyScalar(topBoost),
+    side: THREE.DoubleSide,
+  });
+  const stripA = new THREE.Mesh(softboxGeo, overheadMat);
+  stripA.position.set(0, 18, -10);
+  stripA.lookAt(0, 0, 0);
+  envScene.add(stripA);
+
+  const stripB = new THREE.Mesh(new THREE.PlaneGeometry(24, 3.2), overheadMat);
+  stripB.position.set(0, 16, 12);
+  stripB.lookAt(0, 0, 0);
+  envScene.add(stripB);
+
+  // Warm sodium side accents (creates authentic touge car-body reflection ribbons!)
+  const sodiumMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(0xffb466).multiplyScalar(atm.nightFactor > 0.4 ? 3.8 : 2.0),
+    side: THREE.DoubleSide,
+  });
+  for (let i = 0; i < 4; i++) {
+    const ang = (i / 4) * Math.PI * 2 + 0.45;
+    const panel = new THREE.Mesh(new THREE.PlaneGeometry(5.5, 1.8), sodiumMat);
+    panel.position.set(Math.cos(ang) * 20, 4.2, Math.sin(ang) * 20);
+    panel.lookAt(0, 2, 0);
+    envScene.add(panel);
+  }
+
+  // Intense sun / moon specular disc aligned with directional key light
+  const sunDiscMat = new THREE.MeshBasicMaterial({
+    color: new THREE.Color(atm.sunColor).multiplyScalar(atm.nightFactor > 0.8 ? 4.5 : 7.5),
+  });
+  const sunDisc = new THREE.Mesh(new THREE.SphereGeometry(2.6, 14, 10), sunDiscMat);
+  const sunDir = new THREE.Vector3(...atm.sunPos).normalize().multiplyScalar(28);
+  sunDisc.position.copy(sunDir);
+  envScene.add(sunDisc);
+
+  return envScene;
+}
+
+/**
+ * Verifies real WebGL HalfFloat color-renderable + linear-filter completeness.
+ * Necessary because UnrealBloomPass unconditionally allocates 11 HalfFloatType targets;
+ * extension presence alone can lie on mobile/ANGLE drivers and silently produce black frames.
+ */
+function probeHalfFloatRenderable(renderer: THREE.WebGLRenderer): boolean {
+  const gl = renderer.getContext();
+  const hasExt = Boolean(
+    gl.getExtension('EXT_color_buffer_float') ||
+    gl.getExtension('EXT_color_buffer_half_float')
+  );
+  if (!hasExt) return false;
+
+  const isWebGL2 = typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext;
+  if (!isWebGL2 && !gl.getExtension('OES_texture_half_float_linear')) {
+    return false;
+  }
+
+  let testRT: THREE.WebGLRenderTarget | null = null;
+  const savedTarget = renderer.getRenderTarget();
+  try {
+    testRT = new THREE.WebGLRenderTarget(4, 4, {
+      type: THREE.HalfFloatType,
+      format: THREE.RGBAFormat,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: false,
+    });
+    renderer.setRenderTarget(testRT);
+    const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+    return complete;
+  } catch {
+    return false;
+  } finally {
+    renderer.setRenderTarget(savedTarget);
+    testRT?.dispose();
+  }
 }
 
 export class GameEngine {
@@ -139,8 +258,16 @@ export class GameEngine {
   private audio: EngineAudio;
 
   private sunLight: THREE.DirectionalLight;
+  private rimLight: THREE.DirectionalLight;
   private hemiLight: THREE.HemisphereLight;
   private skyDome: ReturnType<typeof createSkyDome>;
+  private pmremGenerator: THREE.PMREMGenerator;
+  private envRT: THREE.WebGLRenderTarget | null = null;
+  private currentEnvTimeOfDay: TimeOfDay | null = null;
+  private hasHalfFloat = false;
+  private cubeRT: THREE.WebGLCubeRenderTarget | null = null;
+  private cubeCamera: THREE.CubeCamera | null = null;
+  private cubeFrameCounter = 0;
   private lakeReflector: PlanarReflector;
   private roadReflector: PlanarReflector;
   private reflectorHideList: THREE.Object3D[] = [];
@@ -244,12 +371,16 @@ export class GameEngine {
     container: HTMLElement,
     onHudUpdate: (snapshot: HudSnapshot) => void,
     initialCar: CarId = 'rx7',
-    onContextLost?: () => void
+    onContextLost?: () => void,
+    initialTuning?: TuningConfig
   ) {
     this.container = container;
     this.onHudUpdate = onHudUpdate;
     this.onContextLost = onContextLost;
     this.carId = initialCar;
+    if (initialTuning) {
+      this.tuning = { ...initialTuning };
+    }
 
     // Load saved best scores & preferences
     try {
@@ -297,7 +428,7 @@ export class GameEngine {
     this.renderer.toneMappingExposure = 1.12;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     const w = Math.max(1, container.clientWidth);
     const h = Math.max(1, container.clientHeight);
@@ -306,14 +437,17 @@ export class GameEngine {
 
     this.maxAnisotropy = this.renderer.capabilities.getMaxAnisotropy();
 
+    // Probe REAL HalfFloat framebuffer completeness (prevents silent black screen in UnrealBloomPass on Mid/High)
+    this.hasHalfFloat = !this.isSoftwareGl && probeHalfFloatRenderable(this.renderer);
+
     // Context loss safety
     this.renderer.domElement.addEventListener('webglcontextlost', this.handleContextLost, false);
 
-    // Scene + Studio PBR Environment
+    // Scene + dynamic Time-of-Day HDR PMREM Environment
     this.scene = new THREE.Scene();
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
+    this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    this.pmremGenerator.compileCubemapShader();
+    this.updateEnvironmentMap(this.timeOfDay);
 
     this.camera = new THREE.PerspectiveCamera(62, w / h, 0.25, 1300);
 
@@ -324,13 +458,14 @@ export class GameEngine {
     this.scene.add(this.godRays.group);
     this.scene.fog = new THREE.FogExp2(0x9c6d6c, 0.0021);
 
-    // Warm/cool directional key + hemisphere fill rig
+    // Warm/cool directional key + opposing rim contour light + hemisphere fill rig
     this.hemiLight = new THREE.HemisphereLight(0x627ab0, 0x3a2d28, 1.05);
     this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight(0xffb37a, 2.3);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.set(1024, 1024);
+    const initShadowRes = this.graphicsQuality === 'high' ? 2048 : 1024;
+    this.sunLight.shadow.mapSize.set(initShadowRes, initShadowRes);
     this.sunLight.shadow.camera.near = 10;
     this.sunLight.shadow.camera.far = 220;
     const d = 48;
@@ -338,17 +473,39 @@ export class GameEngine {
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0006;
-    this.sunLight.shadow.normalBias = 0.03;
+    this.sunLight.shadow.bias = -0.0004;
+    this.sunLight.shadow.normalBias = 0.025;
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
+
+    this.rimLight = new THREE.DirectionalLight(0x9ec5ff, 0.68);
+    this.rimLight.castShadow = false;
+    this.scene.add(this.rimLight);
+    this.scene.add(this.rimLight.target);
+
+    // Real-time dynamic CubeCamera reflection (UnsignedByteType avoids mobile HalfFloat mipmap blackouts)
+    if (!this.isSoftwareGl) {
+      try {
+        this.cubeRT = new THREE.WebGLCubeRenderTarget(256, {
+          generateMipmaps: true,
+          minFilter: THREE.LinearMipmapLinearFilter,
+          type: THREE.UnsignedByteType,
+        });
+        this.cubeCamera = new THREE.CubeCamera(0.75, 950, this.cubeRT);
+        this.scene.add(this.cubeCamera);
+      } catch {
+        this.cubeRT?.dispose();
+        this.cubeRT = null;
+        this.cubeCamera = null;
+      }
+    }
 
     // Build textures, world, car, effects, physics, audio
     this.textures = createProceduralTextures(this.maxAnisotropy);
     this.track = createJapanTougeTrack(this.textures, this.isSoftwareGl);
     this.scene.add(this.track.group);
 
-    // Cache minimap world-to-normalized bounds from track samples
+    // Cache minimap world-to-normalized bounds matching track.ts (* 0.58)
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
     for (let i = 0; i < this.track.samples.length; i++) {
       const p = this.track.samples[i].position;
@@ -359,7 +516,7 @@ export class GameEngine {
     }
     this.mapCx = (minX + maxX) * 0.5;
     this.mapCz = (minZ + maxZ) * 0.5;
-    this.mapSpan = Math.max(1, (maxX - minX) * 0.5, (maxZ - minZ) * 0.5);
+    this.mapSpan = Math.max(1, maxX - minX, maxZ - minZ) * 0.58;
 
     this.effects = new EffectsManager(this.textures);
     this.scene.add(this.effects.group);
@@ -431,39 +588,62 @@ export class GameEngine {
     this.applyQualityPreset();
     this.setTimeOfDay(this.timeOfDay);
 
-    // HDR Selective Emissive Bloom post-processing (skip multi-pass on software WebGL)
-    if (!this.isSoftwareGl) {
-      const pr = this.renderer.getPixelRatio();
-      this.composerRT = new THREE.WebGLRenderTarget(
-        Math.max(1, Math.floor(w * pr)),
-        Math.max(1, Math.floor(h * pr)),
-        {
-          type: THREE.HalfFloatType,
-          format: THREE.RGBAFormat,
-          minFilter: THREE.LinearFilter,
-          magFilter: THREE.LinearFilter,
-          samples: 0,
-        }
-      );
-      this.composer = new EffectComposer(this.renderer, this.composerRT);
-      this.composer.setPixelRatio(pr);
-      this.composer.setSize(w, h);
-      this.composer.addPass(new RenderPass(this.scene, this.camera));
+    // HDR Selective Emissive Bloom post-processing (only when real HalfFloat FBOs are verified complete)
+    if (!this.isSoftwareGl && this.hasHalfFloat) {
+      try {
+        const pr = this.renderer.getPixelRatio();
+        this.composerRT = new THREE.WebGLRenderTarget(
+          Math.max(1, Math.floor(w * pr)),
+          Math.max(1, Math.floor(h * pr)),
+          {
+            type: THREE.HalfFloatType,
+            format: THREE.RGBAFormat,
+            minFilter: THREE.LinearFilter,
+            magFilter: THREE.LinearFilter,
+            samples: 0,
+          }
+        );
+        this.composer = new EffectComposer(this.renderer, this.composerRT);
+        this.composer.setPixelRatio(pr);
+        this.composer.setSize(w, h);
+        this.composer.addPass(new RenderPass(this.scene, this.camera));
 
-      this.bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5))),
-        this.baseBloomStrength,
-        0.52,
-        1.05
-      );
-      this.composer.addPass(this.bloomPass);
-      this.colorGradePass = createColorGradingPass(this.timeOfDay);
-      this.composer.addPass(this.colorGradePass);
-      this.composer.addPass(new OutputPass());
-      // Apply active time-of-day bloom, god-rays & color grading immediately
-      this.setTimeOfDay(this.timeOfDay);
-      this.renderer.compile(this.scene, this.camera);
+        this.bloomPass = new UnrealBloomPass(
+          new THREE.Vector2(Math.max(1, Math.floor(w * 0.5)), Math.max(1, Math.floor(h * 0.5))),
+          this.baseBloomStrength,
+          0.52,
+          1.05
+        );
+        this.composer.addPass(this.bloomPass);
+        this.colorGradePass = createColorGradingPass(this.timeOfDay);
+        this.composer.addPass(this.colorGradePass);
+        this.composer.addPass(new OutputPass());
+
+        // Verify both composerRT and UnrealBloomPass internal FBO are framebuffer-complete
+        const gl = this.renderer.getContext();
+        const savedTarget = this.renderer.getRenderTarget();
+        this.renderer.setRenderTarget(this.composerRT);
+        const composerOk = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+        this.renderer.setRenderTarget(this.bloomPass.renderTargetBright);
+        const bloomOk = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+        this.renderer.setRenderTarget(savedTarget);
+
+        if (!composerOk || !bloomOk) {
+          this.disableComposer();
+        } else {
+          // Apply active time-of-day bloom, god-rays & color grading immediately
+          this.setTimeOfDay(this.timeOfDay);
+          this.syncReflectorOutputMode();
+          this.renderer.compile(this.scene, this.camera);
+        }
+      } catch {
+        this.disableComposer();
+      }
+    } else {
+      this.syncReflectorOutputMode();
     }
+
+    this.applyCarReflectionSource();
 
     // Bind listeners
     window.addEventListener('resize', this.handleResize);
@@ -704,7 +884,54 @@ export class GameEngine {
       this.carRig.underglowMesh,
     ];
     this.audio.setProfile(CAR_SPECS[carId].soundProfile);
+    this.applyCarReflectionSource();
     this.syncCarTransform();
+  }
+
+  private disableComposer() {
+    this.bloomPass?.dispose();
+    this.colorGradePass?.dispose();
+    this.composerRT?.dispose();
+    this.composer?.dispose();
+    this.composer = null;
+    this.composerRT = null;
+    this.bloomPass = null;
+    this.colorGradePass = null;
+    this.syncReflectorOutputMode();
+  }
+
+  private syncReflectorOutputMode() {
+    const usingComposer = Boolean(
+      this.composer && this.bloomPass && this.graphicsQuality !== 'low' && !this.isSoftwareGl
+    );
+    this.lakeReflector.setLinearOutput(usingComposer);
+    this.roadReflector.setLinearOutput(usingComposer);
+  }
+
+  private applyCarReflectionSource() {
+    const useCube = Boolean(this.cubeRT && !this.isSoftwareGl && this.graphicsQuality === 'high');
+    const envMap = useCube ? this.cubeRT!.texture : null;
+    this.carRig.bodyMaterial.envMap = envMap;
+    this.carRig.bodyMaterial.needsUpdate = true;
+    this.carRig.glassMat.envMap = envMap;
+    this.carRig.glassMat.needsUpdate = true;
+  }
+
+  private updateEnvironmentMap(tod: TimeOfDay) {
+    if (this.currentEnvTimeOfDay === tod && this.envRT) return;
+    this.currentEnvTimeOfDay = tod;
+    const envScene = createSkyEnvironmentScene(ATMOSPHERES[tod]);
+    const nextRT = this.pmremGenerator.fromScene(envScene, 0.04);
+    this.scene.environment = nextRT.texture;
+    this.envRT?.dispose();
+    this.envRT = nextRT;
+    envScene.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.geometry.dispose();
+        if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
+        else obj.material.dispose();
+      }
+    });
   }
 
   public updateTuning(next: TuningConfig) {
@@ -741,21 +968,36 @@ export class GameEngine {
       this.renderer.setPixelRatio(1);
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
+      this.syncReflectorOutputMode();
+      this.applyCarReflectionSource();
       return;
     }
     const dpr = window.devicePixelRatio || 1;
+    const isTouch = typeof window !== 'undefined' && window.matchMedia('(pointer: coarse)').matches;
+    let targetShadowSize = 1024;
     if (this.graphicsQuality === 'low') {
       this.renderer.setPixelRatio(1);
       this.renderer.shadowMap.enabled = false;
       this.sunLight.castShadow = false;
     } else if (this.graphicsQuality === 'medium') {
-      this.renderer.setPixelRatio(Math.min(dpr, 1.5));
+      this.renderer.setPixelRatio(Math.min(dpr, 1.35));
       this.renderer.shadowMap.enabled = true;
       this.sunLight.castShadow = true;
+      targetShadowSize = 1024;
+      this.sunLight.shadow.bias = -0.0006;
+      this.sunLight.shadow.normalBias = 0.03;
     } else {
-      this.renderer.setPixelRatio(Math.min(dpr, 2));
+      this.renderer.setPixelRatio(Math.min(dpr, isTouch ? 1.5 : 1.75));
       this.renderer.shadowMap.enabled = true;
       this.sunLight.castShadow = true;
+      targetShadowSize = isTouch ? 1024 : Math.min(2048, this.renderer.capabilities.maxTextureSize);
+      this.sunLight.shadow.bias = -0.0004;
+      this.sunLight.shadow.normalBias = 0.025;
+    }
+    if (this.sunLight.castShadow && this.sunLight.shadow.mapSize.x !== targetShadowSize) {
+      this.sunLight.shadow.mapSize.set(targetShadowSize, targetShadowSize);
+      this.sunLight.shadow.map?.dispose();
+      this.sunLight.shadow.map = null;
     }
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
@@ -768,6 +1010,8 @@ export class GameEngine {
         Math.max(1, Math.floor(h * 0.5))
       );
     }
+    this.syncReflectorOutputMode();
+    this.applyCarReflectionSource();
   }
 
   public toggleMusicMute() {
@@ -833,8 +1077,15 @@ export class GameEngine {
     // Render synchronously right before reading back buffer so PNG is never blank
     this.camera.updateMatrixWorld();
     if (this.composer && this.graphicsQuality !== 'low' && !this.isSoftwareGl) {
-      this.composer.render();
+      try {
+        this.composer.render();
+      } catch {
+        this.disableComposer();
+        this.renderer.setRenderTarget(null);
+        this.renderer.render(this.scene, this.camera);
+      }
     } else {
+      this.renderer.setRenderTarget(null);
       this.renderer.render(this.scene, this.camera);
     }
     return this.renderer.domElement.toDataURL('image/png');
@@ -855,10 +1106,13 @@ export class GameEngine {
     }
     this.sunLight.color.setHex(p.sunColor);
     this.sunLight.intensity = p.sunIntensity * wp.sunDim;
+    this.rimLight.color.setHex(tod === 'dawn' ? 0xc2d8ff : tod === 'midnight' ? 0x6ea0f5 : 0x9ec5ff);
+    this.rimLight.intensity = (tod === 'midnight' ? 0.52 : tod === 'dusk' ? 0.72 : 0.62) * (0.75 + wp.sunDim * 0.25);
     this.hemiLight.color.setHex(p.hemiSky);
     this.hemiLight.groundColor.setHex(p.hemiGround);
     this.hemiLight.intensity = p.hemiIntensity * (0.7 + wp.sunDim * 0.3);
     this.renderer.toneMappingExposure = this.photoMode ? this.photoSettings.exposure : p.exposure;
+    this.updateEnvironmentMap(tod);
 
     const lampBase = tod === 'midnight' ? 58 : tod === 'dusk' ? 38 : 10;
     const lampBoost = this.weather === 'storm' ? 1.38 : this.weather === 'rain' ? 1.22 : 1.0;
@@ -1153,13 +1407,19 @@ export class GameEngine {
     this.sunLight.intensity = atm.sunIntensity * wp.sunDim + flash * 5.8;
     this.hemiLight.intensity = atm.hemiIntensity * (0.7 + wp.sunDim * 0.3) + flash * 2.2;
 
-    // Keep directional shadow frustum tightly locked around car!
+    // Keep directional shadow frustum & opposing rim light tightly locked around car!
     this.sunLight.position.set(
       this.state.position.x + atm.sunPos[0] * 0.45,
       this.state.position.y + atm.sunPos[1] * 0.75,
       this.state.position.z + atm.sunPos[2] * 0.45
     );
     this.sunLight.target.position.copy(this.state.position);
+    this.rimLight.position.set(
+      this.state.position.x - atm.sunPos[0] * 0.38,
+      this.state.position.y + 26,
+      this.state.position.z - atm.sunPos[2] * 0.38
+    );
+    this.rimLight.target.position.copy(this.state.position);
     this.skyDome.mesh.position.copy(this.state.position);
     this.godRays.update(this.elapsedTime, this.state.position);
     this.track.updateVolumetrics(this.elapsedTime, nightBoost);
@@ -1200,32 +1460,68 @@ export class GameEngine {
       }
     }
 
-    // Render frame (HDR bloom + cinematic color grading on medium/high GPU, direct render on low/software)
+    // Amortized real-time CubeCamera capture around hero car (high quality hardware GL only)
+    if (this.cubeCamera && this.cubeRT && !this.isSoftwareGl && this.graphicsQuality === 'high') {
+      const interval = this.phase === 'title' || this.isGaragePreview || this.photoMode ? 2 : 4;
+      if (this.cubeFrameCounter % interval === 0) {
+        this.cubeCamera.position.set(this.state.position.x, this.state.position.y + 1.15, this.state.position.z);
+        const prevCarVis = this.carRig.root.visible;
+        const prevPuddleVis = this.roadReflector.mesh.visible;
+        const prevShadowAuto = this.renderer.shadowMap.autoUpdate;
+        const prevTarget = this.renderer.getRenderTarget();
+        try {
+          this.carRig.root.visible = false;
+          this.roadReflector.mesh.visible = false;
+          this.renderer.shadowMap.autoUpdate = false;
+          this.cubeCamera.update(this.renderer, this.scene);
+        } catch {
+          this.cubeRT.dispose();
+          this.cubeRT = null;
+          this.cubeCamera = null;
+          this.applyCarReflectionSource();
+        } finally {
+          this.renderer.shadowMap.autoUpdate = prevShadowAuto;
+          this.renderer.setRenderTarget(prevTarget);
+          this.carRig.root.visible = prevCarVis;
+          this.roadReflector.mesh.visible = prevPuddleVis;
+        }
+      }
+      this.cubeFrameCounter += 1;
+    }
+
+    // Render frame (HDR bloom + cinematic color grading on verified HalfFloat GPU, direct render fallback)
     if (this.composer && this.bloomPass && this.graphicsQuality !== 'low') {
-      if (this.photoMode) {
-        this.bloomPass.strength = this.photoSettings.bloom;
-      } else {
-        const targetBloom =
-          this.baseBloomStrength +
-          (this.state.isNitroActive ? 0.14 : 0) +
-          (ctrl.brake ? 0.06 : 0) +
-          Math.min(0.12, this.camShake * 0.14) +
-          flash * 0.35;
-        this.currentBloomStrength = THREE.MathUtils.damp(this.currentBloomStrength, targetBloom, 8.0, dt);
-        this.bloomPass.strength = this.currentBloomStrength;
+      try {
+        if (this.photoMode) {
+          this.bloomPass.strength = this.photoSettings.bloom;
+        } else {
+          const targetBloom =
+            this.baseBloomStrength +
+            (this.state.isNitroActive ? 0.14 : 0) +
+            (ctrl.brake ? 0.06 : 0) +
+            Math.min(0.12, this.camShake * 0.14) +
+            flash * 0.35;
+          this.currentBloomStrength = THREE.MathUtils.damp(this.currentBloomStrength, targetBloom, 8.0, dt);
+          this.bloomPass.strength = this.currentBloomStrength;
+        }
+        if (this.colorGradePass) {
+          this.currentNitroSurge = THREE.MathUtils.damp(
+            this.currentNitroSurge,
+            this.state.isNitroActive && !this.photoMode ? 1.0 : 0.0,
+            7.0,
+            dt
+          );
+          this.colorGradePass.uniforms.uTime.value = this.elapsedTime;
+          this.colorGradePass.uniforms.uNitroSurge.value = this.currentNitroSurge;
+        }
+        this.composer.render();
+      } catch {
+        this.disableComposer();
+        this.renderer.setRenderTarget(null);
+        this.renderer.render(this.scene, this.camera);
       }
-      if (this.colorGradePass) {
-        this.currentNitroSurge = THREE.MathUtils.damp(
-          this.currentNitroSurge,
-          this.state.isNitroActive && !this.photoMode ? 1.0 : 0.0,
-          7.0,
-          dt
-        );
-        this.colorGradePass.uniforms.uTime.value = this.elapsedTime;
-        this.colorGradePass.uniforms.uNitroSurge.value = this.currentNitroSurge;
-      }
-      this.composer.render();
     } else {
+      this.renderer.setRenderTarget(null);
       this.renderer.render(this.scene, this.camera);
     }
 
@@ -1422,6 +1718,9 @@ export class GameEngine {
     this.weatherSystem.dispose();
     this.lakeReflector.dispose();
     this.roadReflector.dispose();
+    this.cubeRT?.dispose();
+    this.envRT?.dispose();
+    this.pmremGenerator.dispose();
     this.rivalAI.dispose();
     this.carRig.dispose();
     this.track.dispose();

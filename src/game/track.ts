@@ -181,6 +181,7 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   const roadIndices: number[] = [];
 
   const apronVerts: number[] = [];
+  const apronUVs: number[] = [];
   const apronIndices: number[] = [];
 
   const railLVerts: number[] = [];
@@ -221,6 +222,8 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
       pR.x, pR.y - 0.15, pR.z,
       aRO.x, aRO.y, aRO.z
     );
+    const apronU = accumDist / 12;
+    apronUVs.push(apronU, 0, apronU, 0.35, apronU, 0.65, apronU, 1.0);
 
     // W-Beam guardrails
     const rLBase = sp.position.clone().addScaledVector(sp.right, -railOffset);
@@ -258,28 +261,29 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   const roadMat = new THREE.MeshStandardMaterial({
     map: textures.asphaltMap,
     normalMap: textures.asphaltNormal,
-    normalScale: new THREE.Vector2(1.05, 1.05),
+    normalScale: new THREE.Vector2(1.18, 1.18),
     roughnessMap: textures.asphaltRoughness,
     roughness: 1.0,
     aoMap: textures.asphaltAO,
-    aoMapIntensity: 0.72,
+    aoMapIntensity: 0.82,
     metalness: 0.08,
-    envMapIntensity: 1.05,
+    envMapIntensity: 1.28,
     side: THREE.DoubleSide,
   });
   const roadMesh = new THREE.Mesh(roadGeo, roadMat);
   roadMesh.receiveShadow = true;
   group.add(roadMesh);
 
-  // Road embankment retaining wall
+  // Road embankment retaining wall (with valid UVs for concrete PBR maps)
   const apronGeo = new THREE.BufferGeometry();
   apronGeo.setAttribute('position', new THREE.Float32BufferAttribute(apronVerts, 3));
+  apronGeo.setAttribute('uv', new THREE.Float32BufferAttribute(apronUVs, 2));
   apronGeo.setIndex(apronIndices);
   apronGeo.computeVertexNormals();
   const apronMat = new THREE.MeshStandardMaterial({
     map: textures.concreteMap,
     normalMap: textures.concreteNormal,
-    normalScale: new THREE.Vector2(0.85, 0.85),
+    normalScale: new THREE.Vector2(0.95, 0.95),
     roughnessMap: textures.concreteRoughness,
     color: 0x4b525c,
     roughness: 1.0,
@@ -287,18 +291,19 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
     side: THREE.DoubleSide,
   });
   const apronMesh = new THREE.Mesh(apronGeo, apronMat);
+  apronMesh.receiveShadow = true;
   group.add(apronMesh);
 
   // Guardrails
   const railMat = new THREE.MeshStandardMaterial({
     map: textures.guardrailMap,
     normalMap: textures.guardrailNormal,
-    normalScale: new THREE.Vector2(1.2, 1.2),
+    normalScale: new THREE.Vector2(1.25, 1.25),
     roughnessMap: textures.guardrailRoughness,
     roughness: 1.0,
     metalnessMap: textures.guardrailMetalness,
     metalness: 1.0,
-    envMapIntensity: 1.15,
+    envMapIntensity: 1.38,
     side: THREE.DoubleSide,
   });
   const railLGeo = new THREE.BufferGeometry();
@@ -308,6 +313,7 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   railLGeo.computeVertexNormals();
   const railLMesh = new THREE.Mesh(railLGeo, railMat);
   railLMesh.castShadow = true;
+  railLMesh.receiveShadow = true;
   group.add(railLMesh);
 
   const railRGeo = new THREE.BufferGeometry();
@@ -317,11 +323,12 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   railRGeo.computeVertexNormals();
   const railRMesh = new THREE.Mesh(railRGeo, railMat);
   railRMesh.castShadow = true;
+  railRMesh.receiveShadow = true;
   group.add(railRMesh);
 
   // Guardrail steel posts (InstancedMesh)
   const postGeo = new THREE.BoxGeometry(0.16, 1.05, 0.16);
-  const postMat = new THREE.MeshStandardMaterial({ color: 0x5c6470, metalness: 0.65, roughness: 0.5 });
+  const postMat = new THREE.MeshStandardMaterial({ color: 0x5c6470, metalness: 0.65, roughness: 0.48 });
   const postMatrices: THREE.Matrix4[] = [];
   const dummy = new THREE.Object3D();
   for (let i = 0; i < sampleCount; i += 2) {
@@ -339,8 +346,64 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   const postsInst = new THREE.InstancedMesh(postGeo, postMat, postMatrices.length);
   postMatrices.forEach((m, i) => postsInst.setMatrixAt(i, m));
   postsInst.instanceMatrix.needsUpdate = true;
+  postsInst.receiveShadow = true;
   postsInst.computeBoundingSphere();
   group.add(postsInst);
+
+  // Reflective highway cat's-eye delineator studs (center amber + shoulder cool white)
+  const studGeo = new THREE.BoxGeometry(0.18, 0.055, 0.28);
+  const studAmberMat = new THREE.MeshStandardMaterial({
+    color: 0xffb347,
+    emissive: 0xff8c1a,
+    emissiveIntensity: 1.8,
+    roughness: 0.25,
+    metalness: 0.4,
+  });
+  const studWhiteMat = new THREE.MeshStandardMaterial({
+    color: 0xe6f0ff,
+    emissive: 0xc8deff,
+    emissiveIntensity: 1.45,
+    roughness: 0.25,
+    metalness: 0.4,
+  });
+  const amberMatrices: THREE.Matrix4[] = [];
+  const whiteMatrices: THREE.Matrix4[] = [];
+  for (let i = 0; i < sampleCount; i += 3) {
+    const sp = samples[i];
+    const yaw = Math.atan2(sp.tangent.x, sp.tangent.z);
+    // Centerline amber stud
+    dummy.position.set(sp.position.x, sp.position.y + 0.032, sp.position.z);
+    dummy.rotation.set(0, yaw, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    amberMatrices.push(dummy.matrix.clone());
+
+    if (i % 6 === 0) {
+      const bankDrop = Math.sin(sp.bank) * (halfW - 0.55);
+      for (const side of [-1, 1] as const) {
+        const spEdge = sp.position.clone().addScaledVector(sp.right, side * (halfW - 0.55));
+        spEdge.y += side * bankDrop + 0.032;
+        dummy.position.copy(spEdge);
+        dummy.rotation.set(0, yaw, 0);
+        dummy.updateMatrix();
+        whiteMatrices.push(dummy.matrix.clone());
+      }
+    }
+  }
+  if (amberMatrices.length > 0) {
+    const amberInst = new THREE.InstancedMesh(studGeo, studAmberMat, amberMatrices.length);
+    amberMatrices.forEach((m, i) => amberInst.setMatrixAt(i, m));
+    amberInst.instanceMatrix.needsUpdate = true;
+    amberInst.computeBoundingSphere();
+    group.add(amberInst);
+  }
+  if (whiteMatrices.length > 0) {
+    const whiteInst = new THREE.InstancedMesh(studGeo, studWhiteMat, whiteMatrices.length);
+    whiteMatrices.forEach((m, i) => whiteInst.setMatrixAt(i, m));
+    whiteInst.instanceMatrix.needsUpdate = true;
+    whiteInst.computeBoundingSphere();
+    group.add(whiteInst);
+  }
 
   // Glowing corner warning chevron signs on tight turns!
   const chevronGeo = new THREE.BoxGeometry(1.6, 0.85, 0.1);
@@ -420,7 +483,7 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   const terrainMat = new THREE.MeshStandardMaterial({
     map: textures.terrainMap,
     normalMap: textures.terrainNormal,
-    normalScale: new THREE.Vector2(1.25, 1.25),
+    normalScale: new THREE.Vector2(1.35, 1.35),
     roughnessMap: textures.terrainRoughness,
     roughness: 1.0,
     metalness: 0.02,
@@ -482,7 +545,7 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   const toriiMat = new THREE.MeshStandardMaterial({
     map: textures.toriiWoodMap,
     normalMap: textures.toriiWoodNormal,
-    normalScale: new THREE.Vector2(0.85, 0.85),
+    normalScale: new THREE.Vector2(1.0, 1.0),
     roughnessMap: textures.toriiWoodRoughness,
     color: 0xc92c1f,
     roughness: 1.0,
@@ -599,7 +662,7 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   sakuraCanopyGeo.translate(0, 6.2, 0);
   const sakuraMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.8,
+    roughness: 0.78,
     metalness: 0.02,
   });
 
@@ -607,12 +670,12 @@ export function createJapanTougeTrack(textures: ProceduralTexturePack, isSoftwar
   cedarGeo.translate(0, 7.4, 0);
   const cedarMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.9,
+    roughness: 0.86,
   });
 
   const bambooGeo = new THREE.CylinderGeometry(0.14, 0.19, 13.5, 6);
   bambooGeo.translate(0, 6.75, 0);
-  const bambooMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55 });
+  const bambooMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.52 });
 
   const rockGeo = new THREE.DodecahedronGeometry(2.6, 1);
   rockGeo.scale(1.4, 0.75, 1.15);

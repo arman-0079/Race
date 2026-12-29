@@ -85,12 +85,14 @@ export function createBodyLiveryTexture(
   livery: LiveryStyle,
   maxAnisotropy: number
 ): THREE.CanvasTexture {
+  const scale = 2;
   const w = 512;
   const h = 512;
   const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
+  canvas.width = w * scale;
+  canvas.height = h * scale;
   const ctx = canvas.getContext('2d')!;
+  ctx.scale(scale, scale);
 
   // Base fill
   ctx.fillStyle = baseColor;
@@ -281,16 +283,45 @@ export function createBodyLiveryTexture(
   }
   ctx.restore();
 
-  // Subtle panel seam lines for realism
-  ctx.strokeStyle = 'rgba(0,0,0,0.16)';
+  // Subtle automotive surface imperfections: hair-thin clearcoat micro-scratches & swirl highlights
+  ctx.save();
+  let impSeed = 7077;
+  const impRand = () => {
+    impSeed = (impSeed * 16807) % 2147483647;
+    return (impSeed - 1) / 2147483646;
+  };
+  ctx.strokeStyle = 'rgba(255,255,255,0.032)';
+  ctx.lineWidth = 0.6;
+  for (let i = 0; i < 65; i++) {
+    const sx = impRand() * w;
+    const sy = impRand() * h;
+    const r = 8 + impRand() * 22;
+    const a0 = impRand() * Math.PI * 2;
+    ctx.beginPath();
+    ctx.arc(sx, sy, r, a0, a0 + 0.6 + impRand() * 1.1);
+    ctx.stroke();
+  }
+  // Subtle lower rocker-panel road grime & dust gradient (tactile real-world weight)
+  const dustGrad = ctx.createLinearGradient(0, h * 0.72, 0, h);
+  dustGrad.addColorStop(0, 'rgba(32, 28, 24, 0)');
+  dustGrad.addColorStop(1, 'rgba(36, 30, 26, 0.16)');
+  ctx.fillStyle = dustGrad;
+  ctx.fillRect(0, h * 0.72, w, h * 0.28);
+  ctx.restore();
+
+  // Crisp automotive panel shutlines & bevel seam lines for realism
+  ctx.strokeStyle = 'rgba(0,0,0,0.22)';
   ctx.lineWidth = 2;
   ctx.strokeRect(18, 18, w - 36, h - 36);
+  ctx.strokeStyle = 'rgba(255,255,255,0.06)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(20, 20, w - 40, h - 40);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = Math.min(8, maxAnisotropy);
+  tex.anisotropy = Math.min(16, maxAnisotropy);
   tex.needsUpdate = true;
   return tex;
 }
@@ -325,8 +356,8 @@ export function getFinishMaterialProps(finish: PaintFinish): {
 export function createBodyFinishPBRMaps(
   finish: PaintFinish,
   maxAnisotropy: number
-): { normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture } {
-  const s = 128;
+): { normalMap: THREE.CanvasTexture; roughnessMap: THREE.CanvasTexture; clearcoatNormalMap: THREE.CanvasTexture } {
+  const s = 256;
   const hBuf = new Float32Array(s * s);
   const rBuf = new Float32Array(s * s);
   const aniso = Math.max(1, Math.min(16, maxAnisotropy));
@@ -440,29 +471,59 @@ export function createBodyFinishPBRMaps(
     }
   }
 
-  // Sobel height -> tangent-space normal map
+  // Sobel height -> OpenGL tangent-space normal map (+Y green channel for CanvasTexture.flipY=true)
   const nCanvas = document.createElement('canvas');
   nCanvas.width = s;
   nCanvas.height = s;
   const nCtx = nCanvas.getContext('2d')!;
   const nImg = nCtx.createImageData(s, s);
   const strength =
-    finish === 'carbon' ? 2.6 : finish === 'forged' ? 1.85 : finish === 'metallic' ? 0.9 : finish === 'satin' ? 0.85 : finish === 'matte' ? 0.6 : 0.3;
+    finish === 'carbon' ? 2.6 : finish === 'forged' ? 1.85 : finish === 'metallic' ? 0.9 : finish === 'satin' ? 0.85 : finish === 'matte' ? 0.6 : 0.34;
 
   const hAt = (x: number, y: number) => hBuf[(((y % s) + s) % s) * s + (((x % s) + s) % s)];
   for (let y = 0; y < s; y++) {
     for (let x = 0; x < s; x++) {
       const dx = (hAt(x + 1, y - 1) + 2 * hAt(x + 1, y) + hAt(x + 1, y + 1) - (hAt(x - 1, y - 1) + 2 * hAt(x - 1, y) + hAt(x - 1, y + 1))) * strength;
       const dy = (hAt(x - 1, y + 1) + 2 * hAt(x, y + 1) + hAt(x + 1, y + 1) - (hAt(x - 1, y - 1) + 2 * hAt(x, y - 1) + hAt(x + 1, y - 1))) * strength;
-      const inv = 1 / Math.hypot(-dx, -dy, 1);
+      const inv = 1 / Math.hypot(-dx, dy, 1);
       const i = (y * s + x) * 4;
       nImg.data[i] = Math.round((-dx * inv * 0.5 + 0.5) * 255);
-      nImg.data[i + 1] = Math.round((-dy * inv * 0.5 + 0.5) * 255);
+      nImg.data[i + 1] = Math.round((dy * inv * 0.5 + 0.5) * 255);
       nImg.data[i + 2] = Math.round((inv * 0.5 + 0.5) * 255);
       nImg.data[i + 3] = 255;
     }
   }
   nCtx.putImageData(nImg, 0, 0);
+
+  // Subtle clearcoat orange-peel + micro-swirl normal map for photorealistic curved reflections
+  const ccS = 128;
+  const ccBuf = new Float32Array(ccS * ccS);
+  for (let y = 0; y < ccS; y++) {
+    for (let x = 0; x < ccS; x++) {
+      const peel = tileableFbm2D(x / ccS, y / ccS, 8, 2, 607);
+      const fine = tileableFbm2D(x / ccS, y / ccS, 20, 1, 709);
+      ccBuf[y * ccS + x] = 0.5 + (peel - 0.5) * 0.35 + (fine - 0.5) * 0.14;
+    }
+  }
+  const ccCanvas = document.createElement('canvas');
+  ccCanvas.width = ccS;
+  ccCanvas.height = ccS;
+  const ccCtx = ccCanvas.getContext('2d')!;
+  const ccImg = ccCtx.createImageData(ccS, ccS);
+  const ccAt = (x: number, y: number) => ccBuf[(((y % ccS) + ccS) % ccS) * ccS + (((x % ccS) + ccS) % ccS)];
+  for (let y = 0; y < ccS; y++) {
+    for (let x = 0; x < ccS; x++) {
+      const dx = (ccAt(x + 1, y - 1) + 2 * ccAt(x + 1, y) + ccAt(x + 1, y + 1) - (ccAt(x - 1, y - 1) + 2 * ccAt(x - 1, y) + ccAt(x - 1, y + 1))) * 0.45;
+      const dy = (ccAt(x - 1, y + 1) + 2 * ccAt(x, y + 1) + ccAt(x + 1, y + 1) - (ccAt(x - 1, y - 1) + 2 * ccAt(x, y - 1) + ccAt(x + 1, y - 1))) * 0.45;
+      const inv = 1 / Math.hypot(-dx, dy, 1);
+      const i = (y * ccS + x) * 4;
+      ccImg.data[i] = Math.round((-dx * inv * 0.5 + 0.5) * 255);
+      ccImg.data[i + 1] = Math.round((dy * inv * 0.5 + 0.5) * 255);
+      ccImg.data[i + 2] = Math.round((inv * 0.5 + 0.5) * 255);
+      ccImg.data[i + 3] = 255;
+    }
+  }
+  ccCtx.putImageData(ccImg, 0, 0);
 
   const rCanvas = document.createElement('canvas');
   rCanvas.width = s;
@@ -478,12 +539,12 @@ export function createBodyFinishPBRMaps(
   rCtx.putImageData(rImg, 0, 0);
 
   const rep = finish === 'carbon' ? 4 : finish === 'forged' ? 3 : 2;
-  const makeTex = (canvas: HTMLCanvasElement) => {
+  const makeTex = (canvas: HTMLCanvasElement, repeatVal = rep) => {
     const t = new THREE.CanvasTexture(canvas);
     t.colorSpace = THREE.NoColorSpace;
     t.wrapS = THREE.RepeatWrapping;
     t.wrapT = THREE.RepeatWrapping;
-    t.repeat.set(rep, rep);
+    t.repeat.set(repeatVal, repeatVal);
     t.anisotropy = aniso;
     t.needsUpdate = true;
     return t;
@@ -492,5 +553,6 @@ export function createBodyFinishPBRMaps(
   return {
     normalMap: makeTex(nCanvas),
     roughnessMap: makeTex(rCanvas),
+    clearcoatNormalMap: makeTex(ccCanvas, 4),
   };
 }
